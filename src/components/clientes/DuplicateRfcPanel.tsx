@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { listDuplicateClientGroupsQuery, mergeDuplicateClientMutation, type DuplicateClientGroup } from "@/services/clientMutations";
+import { listDuplicateClientGroupsQuery, mergeDuplicateClientMutation, unmergeDuplicateClientMutation, type DuplicateClientGroup, type MergedClientRow } from "@/services/clientMutations";
+
+// A group is the clients of ONE user that share an RFC; the same RFC under two users is never one group.
+const keyOf = (group: DuplicateClientGroup) => `${group.rfc}|${group.ownerId}`;
 
 const errorText = (error: unknown) => String((error as any)?.message || "No se pudo completar la fusión.").replace(/^.*?:\s*/, "");
 
@@ -9,6 +12,7 @@ const errorText = (error: unknown) => String((error as any)?.message || "No se p
 // into one client. Only new operations move to the canonical client; existing pagos and solicitudes stay where they are.
 export default function DuplicateRfcPanel({ onMerged }: { onMerged?: (message: string) => void }) {
   const [groups, setGroups] = useState<DuplicateClientGroup[]>([]);
+  const [merged, setMerged] = useState<MergedClientRow[]>([]);
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const [confirming, setConfirming] = useState("");
   const [busy, setBusy] = useState("");
@@ -16,20 +20,37 @@ export default function DuplicateRfcPanel({ onMerged }: { onMerged?: (message: s
 
   const load = useCallback(async () => {
     try {
-      const next = await listDuplicateClientGroupsQuery();
+      const { groups: next, merged: mergedRows } = await listDuplicateClientGroupsQuery();
       setGroups(next);
-      setChosen((current) => Object.fromEntries(next.map((group) => [group.rfc, group.clients.some((c) => c.id === current[group.rfc]) ? current[group.rfc] : group.proposedCanonicalId])));
+      setMerged(mergedRows);
+      setChosen((current) => Object.fromEntries(next.map((group) => [keyOf(group), group.clients.some((c) => c.id === current[keyOf(group)]) ? current[keyOf(group)] : group.proposedCanonicalId])));
     } catch (error) {
       console.warn("[clients] duplicate groups:", (error as any)?.code || (error as any)?.message || error);
       setGroups([]);
+      setMerged([]);
     }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
+  async function unmerge(row: MergedClientRow) {
+    setBusy(row.id);
+    setMessage("");
+    try {
+      await unmergeDuplicateClientMutation({ duplicateId: row.id, reason: "Fusión deshecha" });
+      setConfirming("");
+      onMerged?.(`Fusión de ${row.numero ? `C${row.numero}` : row.name} deshecha.`);
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy("");
+      await load();
+    }
+  }
+
   async function merge(group: DuplicateClientGroup) {
-    const canonicalId = chosen[group.rfc] || group.proposedCanonicalId;
-    setBusy(group.rfc);
+    const canonicalId = chosen[keyOf(group)] || group.proposedCanonicalId;
+    setBusy(keyOf(group));
     setMessage("");
     try {
       for (const duplicate of group.clients.filter((client) => client.id !== canonicalId)) {
@@ -45,7 +66,7 @@ export default function DuplicateRfcPanel({ onMerged }: { onMerged?: (message: s
     }
   }
 
-  if (!groups.length && !message) return null;
+  if (!groups.length && !merged.length && !message) return null;
 
   return (
     <section className="mb-4 rounded-2xl border border-amber-400/30 bg-amber-500/5 p-4" aria-label="RFC duplicados">
@@ -55,20 +76,21 @@ export default function DuplicateRfcPanel({ onMerged }: { onMerged?: (message: s
       </p>
       {message && <div className="mt-3 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-slate-200">{message}</div>}
       {groups.map((group) => {
-        const canonicalId = chosen[group.rfc] || group.proposedCanonicalId;
+        const gk = keyOf(group);
+        const canonicalId = chosen[gk] || group.proposedCanonicalId;
         const canonical = group.clients.find((client) => client.id === canonicalId);
         return (
-          <div key={group.rfc} className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
+          <div key={gk} className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
             <div className="text-xs font-semibold text-slate-200">{group.rfc}</div>
             <div className="mt-2 space-y-1">
               {group.clients.map((client) => (
                 <label key={client.id} className="flex cursor-pointer flex-wrap items-center gap-2 text-xs text-slate-300">
                   <input
                     type="radio"
-                    name={`vigente-${group.rfc}`}
+                    name={`vigente-${gk}`}
                     checked={canonicalId === client.id}
                     disabled={!!busy}
-                    onChange={() => { setChosen((current) => ({ ...current, [group.rfc]: client.id })); setConfirming(""); }}
+                    onChange={() => { setChosen((current) => ({ ...current, [gk]: client.id })); setConfirming(""); }}
                   />
                   <span className="font-medium text-white">{client.numero ? `C${client.numero}` : client.id}</span>
                   <span>{client.name}</span>
@@ -79,26 +101,58 @@ export default function DuplicateRfcPanel({ onMerged }: { onMerged?: (message: s
                 </label>
               ))}
             </div>
-            {confirming === group.rfc ? (
+            {confirming === gk ? (
               <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-300">
                 <span>
                   Fusionar en {canonical?.numero ? `C${canonical.numero}` : canonicalId}: los demás clientes del grupo dejan de recibir operaciones nuevas.
                 </span>
                 <button type="button" disabled={!!busy} onClick={() => void merge(group)} className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-black disabled:opacity-50">
-                  {busy === group.rfc ? "Fusionando..." : "Confirmar fusión"}
+                  {busy === gk ? "Fusionando..." : "Confirmar fusión"}
                 </button>
                 <button type="button" disabled={!!busy} onClick={() => setConfirming("")} className="rounded-lg border border-white/10 px-3 py-1.5 text-slate-300 disabled:opacity-50">
                   Cancelar
                 </button>
               </div>
             ) : (
-              <button type="button" disabled={!!busy} onClick={() => setConfirming(group.rfc)} className="mt-3 rounded-lg border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 disabled:opacity-50">
+              <button type="button" disabled={!!busy} onClick={() => setConfirming(gk)} className="mt-3 rounded-lg border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 disabled:opacity-50">
                 Fusionar
               </button>
             )}
           </div>
         );
       })}
+      {merged.length > 0 && (
+        <div className="mt-4 rounded-xl border border-white/10 bg-black/20 p-3">
+          <div className="text-xs font-semibold text-slate-200">Clientes fusionados</div>
+          <p className="mt-1 text-xs text-slate-500">Deshacer la fusión solo vuelve a permitir operaciones nuevas en el cliente; el historial no se mueve.</p>
+          <div className="mt-2 space-y-2">
+            {merged.map((row) => {
+              const key = `unmerge-${row.id}`;
+              return (
+                <div key={row.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  <span className="font-medium text-white">{row.numero ? `C${row.numero}` : row.name}</span>
+                  <span>{row.name}</span>
+                  <span className="text-slate-500">fusionado en {row.mergedIntoNumero ? `C${row.mergedIntoNumero}` : row.mergedIntoName || "otro cliente"}</span>
+                  {confirming === key ? (
+                    <>
+                      <button type="button" disabled={!!busy} onClick={() => void unmerge(row)} className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-black disabled:opacity-50">
+                        {busy === row.id ? "Deshaciendo..." : "Confirmar"}
+                      </button>
+                      <button type="button" disabled={!!busy} onClick={() => setConfirming("")} className="rounded-lg border border-white/10 px-3 py-1.5 text-slate-300 disabled:opacity-50">
+                        Cancelar
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" disabled={!!busy} onClick={() => setConfirming(key)} className="rounded-lg border border-amber-400/40 px-3 py-1.5 font-semibold text-amber-200 disabled:opacity-50">
+                      Deshacer fusión
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

@@ -54,12 +54,25 @@ export async function mergeDuplicateClientMutation(input: { canonicalId: string;
   return res?.data as { ok: true; canonicalId: string; duplicateId: string; alreadyMerged: boolean };
 }
 
+// Superadmin only. Undoes a merge: the client accepts new operations again; no history moves.
+export async function unmergeDuplicateClientMutation(input: { duplicateId: string; reason?: string }) {
+  const fn = httpsCallable(functions, "unmergeDuplicateClientCallable");
+  const res: any = await fn(input);
+  invalidateClientCatalog();
+  return res?.data as { ok: true; duplicateId: string; canonicalId: string; alreadyUnmerged: boolean };
+}
+
 export type DuplicateClientCandidate = { id: string; name: string; numero: number | null; iqLinked: boolean; iqClientId: string; solicitudes: number; pagos: number };
-export type DuplicateClientGroup = { rfc: string; proposedCanonicalId: string; clients: DuplicateClientCandidate[] };
+export type DuplicateClientGroup = { rfc: string; ownerId: string; proposedCanonicalId: string; clients: DuplicateClientCandidate[] };
 
 // Superadmin only, read-only. The proposed canonical client is computed on the server.
+export type MergedClientRow = { id: string; name: string; numero: number | null; mergedInto: string; mergedIntoName: string; mergedIntoNumero: number | null };
+
 export async function listDuplicateClientGroupsQuery() {
   const fn = httpsCallable(functions, "listDuplicateClientGroupsCallable");
   const res: any = await fn({});
-  return (Array.isArray(res?.data?.groups) ? res.data.groups : []) as DuplicateClientGroup[];
+  return {
+    groups: (Array.isArray(res?.data?.groups) ? res.data.groups : []) as DuplicateClientGroup[],
+    merged: (Array.isArray(res?.data?.merged) ? res.data.merged : []) as MergedClientRow[],
+  };
 }

@@ -1,5 +1,5 @@
 import { normalizeClientRfc, requiresUniqueClientRfc } from "./domain";
-import { isMergedClient } from "./mergeDomain";
+import { clientOwnerOf, isMergedClient } from "./mergeDomain";
 
 const clean = (value: unknown) => String(value ?? "").trim();
 
@@ -13,7 +13,7 @@ export type DuplicateCandidate = {
   pagos: number;
 };
 
-export type DuplicateGroup = { rfc: string; proposedCanonicalId: string; clients: DuplicateCandidate[] };
+export type DuplicateGroup = { rfc: string; ownerId: string; proposedCanonicalId: string; clients: DuplicateCandidate[] };
 
 const clientNumber = (data: Record<string, any>) => Number(data?.clientNumber || data?.numeroCliente || data?.sequenceNumber || 0) || null;
 
@@ -43,7 +43,8 @@ export function proposeCanonical(candidates: DuplicateCandidate[]): string {
 
 // Groups the active, not yet merged clients of one root that share a unique RFC. `counts` holds the history per client id.
 export function buildDuplicateGroups(clients: Array<{ id: string; data: Record<string, any> }>, counts: Map<string, { solicitudes: number; pagos: number }>): DuplicateGroup[] {
-  const byRfc = new Map<string, DuplicateCandidate[]>();
+  // Clients of different users are never duplicates of each other, so the group key includes the owner.
+  const byRfc = new Map<string, { rfc: string; ownerId: string; list: DuplicateCandidate[] }>();
   for (const { id, data } of clients) {
     if (data?.active === false || isMergedClient(data)) continue;
     const rfc = normalizeClientRfc(data?.rfc);
@@ -53,13 +54,16 @@ export function buildDuplicateGroups(clients: Array<{ id: string; data: Record<s
       id, name: clean(data?.name), numero: clientNumber(data), iqLinked: hasActiveIqLink(data),
       iqClientId: clean(data?.iqLink?.clientId || data?.iqClientId), solicitudes: count.solicitudes, pagos: count.pagos,
     };
-    byRfc.set(rfc, [...(byRfc.get(rfc) || []), candidate]);
+    const ownerId = clientOwnerOf(data), key = `${rfc}|${ownerId}`;
+    const entry = byRfc.get(key) || { rfc, ownerId, list: [] };
+    entry.list.push(candidate);
+    byRfc.set(key, entry);
   }
   return [...byRfc.entries()]
-    .filter(([, list]) => list.length > 1)
-    .map(([rfc, list]) => {
+    .filter(([, { list }]) => list.length > 1)
+    .map(([, { rfc, ownerId, list }]) => {
       const sorted = [...list].sort((a, b) => (a.numero ?? Number.MAX_SAFE_INTEGER) - (b.numero ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
-      return { rfc, proposedCanonicalId: proposeCanonical(sorted), clients: sorted };
+      return { rfc, ownerId, proposedCanonicalId: proposeCanonical(sorted), clients: sorted };
     })
-    .sort((a, b) => a.rfc.localeCompare(b.rfc));
+    .sort((a, b) => a.rfc.localeCompare(b.rfc) || a.ownerId.localeCompare(b.ownerId));
 }

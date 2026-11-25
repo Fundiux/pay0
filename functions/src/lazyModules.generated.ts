@@ -443,6 +443,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   trackPaymentComplement: { module: "./modules/paymentApplications/complementFollowup", export: "trackPaymentComplement" },
   unlinkClientTelegramAccount: { module: "./modules/telegram/callables", export: "unlinkClientTelegramAccount" },
   unlinkMyTelegramAccount: { module: "./modules/telegram/callables", export: "unlinkMyTelegramAccount" },
+  unmergeDuplicateClientCallable: { module: "./modules/clients/mergeCallables", export: "unmergeDuplicateClientCallable" },
   updateAssetPositionDetails: { module: "./modules/assets/callables", export: "updateAssetPositionDetails" },
   updateClientBeneficiary: { module: "./modules/beneficiaries/callables", export: "updateClientBeneficiary" },
   updateClientBeneficiaryMethod: { module: "./modules/beneficiaries/callables", export: "updateClientBeneficiaryMethod" },

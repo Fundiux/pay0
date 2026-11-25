@@ -21,7 +21,7 @@ export { loginWithUsername, setMyUsername } from "./modules/users/loginIdentity"
 export { updateUserModules, getUserPermissionCeiling } from "./modules/users/modules";
 export { updateUserActive } from "./modules/users/active";
 export { listUsers } from "./modules/users/list";
-export { mergeDuplicateClientCallable, listDuplicateClientGroupsCallable } from "./modules/clients/mergeCallables";
+export { mergeDuplicateClientCallable, unmergeDuplicateClientCallable, listDuplicateClientGroupsCallable } from "./modules/clients/mergeCallables";
 export { saveClientCallable, toggleClientActiveCallable, repairClientNumbersByAdminCallable, listClientsCanonical, getClientCanonical } from "./modules/clients/callables";
 export { softDeleteUser, restoreUser, setUserCompanyAccess } from "./modules/users/access";
 export { getUserClientAccessConfig, setUserClientAccess } from "./modules/clientDelegations/callables";
