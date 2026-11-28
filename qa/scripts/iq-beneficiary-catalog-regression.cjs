@@ -43,6 +43,8 @@ global.fetch = async (url, init = {}) => {
   assert.equal(resolveIqLink("José", [row(1, 1, "JOSE"), row(2, 2, "Otro")]).iqBeneficiaryId, 1, "el nombre desempata");
   assert.deepEqual(resolveIqLink("Nadie", [row(2, 2, "A"), row(1, 1, "B")]), { status: "REVIEW_REQUIRED", candidates: [1, 2] }, "PAY0 no elige solo");
   assert.equal(resolveIqLink("A", [row(1, 5, "A"), row(1, 3, "A")]).iqAccountId, 3, "repetida en el mismo beneficiario");
+  assert.equal(resolveIqLink("José Pérez", [row(5, 50, "JOSE PEREZ"), row(7, 70, "Jose Perez"), row(9, 90, "Otro")]).iqAccountId, 70, "repetida con el nombre de PAY0: la más reciente; el otro nombre no se usa");
+  assert.equal(resolveIqLink("A", [{ ...row(1, 1, "A"), partnerId: 95 }, { ...row(2, 2, "A"), partnerId: 245 }]).status, "REVIEW_REQUIRED", "asociados distintos: revisión");
 
   const state = () => db.doc(`iqBeneficiaryCatalogState/${rootId}_${catalog}`);
   assert.deepEqual(await iqCatalogGate(rootId, catalog), { sync: false, link: false, reason: "IQ_MASTER_OFF" }, "sin master no se toca IQ");

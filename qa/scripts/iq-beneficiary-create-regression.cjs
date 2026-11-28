@@ -13,6 +13,7 @@ const lib = "../../functions/lib/modules/beneficiaries";
 const { productionIqLinkPorts } = require(`${lib}/iqLinkPorts.js`);
 const { linkOrCreateMethod } = require(`${lib}/iqLinkService.js`);
 const { watchConciliation } = require(`${lib}/iqConciliationWatch.js`);
+const { relinkReviews } = require(`${lib}/iqLinkRedrive.js`);
 const { createReservationId, catalogAbsenceProof, summarizeEntries, mexicoDay } = require(`${lib}/iqLinkDomain.js`);
 const { iqAccountKey, iqCreateAliasForCatalog } = require(`${lib}/iqCatalogDomain.js`);
 const { isAlreadyExists, resolveIqBankId } = require(`${lib}/iqBeneficiaryCreateHttp.js`);
@@ -350,6 +351,16 @@ const resetIq = () => { iq.requests.length = 0; iq.logins.length = 0; iq.account
   const done = await watchConciliation({ ports, safety, spacingMs: 0, nowMs: Date.now() + 600_000 });
   eq([done.linked, (await entry(n.methodId)).status], [1, "LINKED"], "IQ ya concilió: se vincula");
   eq([accountPosts(), beneficiaryPosts()], [0, 0], "vincular no crea nada");
+
+  // O. a review caused by same-name duplicates is linked to the newest from the stored catalog, without any IQ request
+  resetIq();
+  const o = await setup("odup");
+  const oKey = iqAccountKey(o.clabe);
+  await db.doc(`clientBeneficiaryMethods/${o.methodId}`).set({ iqLinksByCatalog: { "iq-group-rr": { status: "REVIEW_REQUIRED", candidates: [501, 502], key: oKey, last4: o.clabe.slice(-4), source: "CATALOG" } } }, { merge: true });
+  for (const [beneficiaryId, accountId] of [[501, 5001], [502, 5002]]) await db.collection("iqBeneficiaryCatalog").add({ rootId, catalog: "iq-group-rr", key: oKey, partnerId: 1, beneficiaryId, accountId, beneficiaryName: o.benName.toUpperCase(), conciliationStatus: "Conciliado" });
+  eq((await relinkReviews("iq-group-rr")).linked, 1, "la revisión por repetidas se vincula");
+  const oEntry = await entry(o.methodId);
+  eq([oEntry.status, oEntry.iqBeneficiaryId, oEntry.iqAccountId, iq.requests.length], ["LINKED", 502, 5002, 0], "usa la más reciente sin consultar IQ");
 
   console.log(`PASS alta automática de beneficiarios en IQ: ${checks} verificaciones en emulador (IQ simulado por HTTP).`);
   process.exit(0);

@@ -48,8 +48,8 @@ export type IqLinkDecision =
   | { status: "REVIEW_REQUIRED"; candidates: number[] }
   | { status: "NOT_CONCILIATED" | "NOT_FOUND" };
 
-// PAY0 never picks one of several beneficiaries on its own: same account under
-// different numbers goes to a person unless the name settles it.
+// The same account under several beneficiaries goes to a person unless the name settles it. When two or more of them carry
+// PAY0's name (case and accents aside) under one associate, they are IQ duplicates: the newest one is used (owner, 2026-11-28).
 export function resolveIqLink(beneficiaryName: unknown, rows: IqCatalogRow[]): IqLinkDecision {
   const active = rows.filter(row => normalizeIqName(row.conciliationStatus) === "CONCILIADO");
   if (!active.length) return { status: rows.some(row => normalizeIqName(row.conciliationStatus) !== "CANCELADO" && normalizeIqName(row.conciliationStatus) !== "RECHAZADO") ? "NOT_CONCILIATED" : "NOT_FOUND" };
@@ -57,7 +57,9 @@ export function resolveIqLink(beneficiaryName: unknown, rows: IqCatalogRow[]): I
   const sameName = active.filter(row => normalizeIqName(row.beneficiaryName) === wanted);
   const pool = sameName.length ? sameName : active;
   const beneficiaries = [...new Set(pool.map(row => row.beneficiaryId))].sort((a, b) => a - b);
-  if (beneficiaries.length > 1) return { status: "REVIEW_REQUIRED", candidates: beneficiaries };
-  const row = [...pool].sort((a, b) => a.accountId - b.accountId)[0];
+  const sameNameDuplicates = beneficiaries.length > 1 && sameName.length > 0 && new Set(sameName.map(row => Number(row.partnerId || 0))).size === 1;
+  if (beneficiaries.length > 1 && !sameNameDuplicates) return { status: "REVIEW_REQUIRED", candidates: beneficiaries };
+  // Newest duplicate: IQ account ids grow with time. Several accounts of one beneficiary keep the first, as before.
+  const row = [...pool].sort((a, b) => sameNameDuplicates ? b.accountId - a.accountId : a.accountId - b.accountId)[0];
   return { status: "LINKED", iqBeneficiaryId: row.beneficiaryId, iqAccountId: row.accountId, iqBeneficiaryName: row.beneficiaryName, nameDiffers: !sameName.length };
 }

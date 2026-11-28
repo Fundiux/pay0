@@ -5,7 +5,7 @@ import { IQ_CANCELLATION_CREDENTIALS_KEY } from "../iq/solicitudCancellationServ
 import { db } from "../sharedCallables/helpers";
 import { evaluateCreateGate, GATE_REASONS, mexicoDay, retryDelayMs } from "./iqLinkDomain";
 import { productionIqLinkPorts } from "./iqLinkPorts";
-import { linkOrCreateMethod, type IqLinkPorts } from "./iqLinkService";
+import { linkOrCreateMethod, relinkReviewedFromCatalog, type IqLinkPorts } from "./iqLinkService";
 import { summarizeIqBeneficiaryLinks } from "./iqLinkSummary";
 import type { SafetyRuntime } from "../automationSafety/runtime";
 
@@ -56,8 +56,21 @@ export async function redriveCatalog(input: { catalog: string; ports: IqLinkPort
   return result;
 }
 
+// Reviews are few; each pass checks a bounded page of them against the stored catalog.
+export async function relinkReviews(catalog: string, limit = 200) {
+  const page = await db.collection("clientBeneficiaryMethods").where(new FieldPath("iqLinksByCatalog", catalog, "status"), "==", "REVIEW_REQUIRED").limit(limit).get();
+  let linked = 0;
+  for (const doc of page.docs) {
+    try { if (await relinkReviewedFromCatalog({ methodId: doc.id, catalog })) linked++; }
+    catch (error) { console.error("IQ_BENEFICIARY_REVIEW_RELINK_FAILED", doc.id, text(error instanceof Error ? error.message : error).slice(0, 200)); }
+  }
+  return { scanned: page.size, linked };
+}
+
 export const redriveIqBeneficiaryLinks = onSchedule({ schedule: "*/30 * * * *", timeZone: "America/Mexico_City", region: "us-central1", timeoutSeconds: 300, memory: "512MiB", secrets: [IQ_CANCELLATION_CREDENTIALS_KEY], retryCount: 0 }, async () => {
   for (const catalog of REDRIVEN_CATALOGS) {
+    try { await relinkReviews(catalog); }
+    catch (error) { console.error("IQ_BENEFICIARY_REVIEW_RELINK_CATALOG_FAILED", catalog, text(error instanceof Error ? error.message : error).slice(0, 200)); }
     try { await redriveCatalog({ catalog, ports: productionIqLinkPorts }); }
     catch (error) { console.error("IQ_BENEFICIARY_REDRIVE_CATALOG_FAILED", catalog, text(error instanceof Error ? error.message : error).slice(0, 200)); }
   }

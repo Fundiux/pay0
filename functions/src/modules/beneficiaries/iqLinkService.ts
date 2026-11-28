@@ -316,6 +316,27 @@ export async function linkOrCreateMethod(input: { methodId: string; ports: IqLin
   return outcomes;
 }
 
+// A method sent to review by the catalog is resolved again from the stored catalog (no IQ request), so a rule that now settles it
+// applies without waiting for the next catalog pass. It only ever turns a review into a link.
+export async function relinkReviewedFromCatalog(input: { methodId: string; catalog: string }): Promise<boolean> {
+  const method = (await db.doc(`clientBeneficiaryMethods/${input.methodId}`).get()).data() || {};
+  const account = methodAccountRef(method), rootId = text(method.rootId);
+  const existing = method.iqLinksByCatalog?.[input.catalog];
+  if (!account || !rootId || method.active === false || method.isDeleted === true) return false;
+  if (existing?.status !== "REVIEW_REQUIRED" || existing.source !== "CATALOG" || existing.createState || existing.key !== account.key) return false;
+  const clientId = text(method.clientId || method.clienteId);
+  const [client, beneficiary] = await Promise.all([db.doc(`clients/${clientId}`).get(), db.doc(`clientBeneficiaries/${text(method.beneficiaryId || method.beneficiarioId)}`).get()]);
+  if (!client.exists || client.get("rootId") !== rootId || !beneficiary.exists || beneficiary.get("rootId") !== rootId) return false;
+  const profile = catalogsForClient(client.data()).find(item => item.catalog === input.catalog);
+  if (!profile) return false;
+  const beneficiaryName = text(beneficiary.get("nombre") ?? beneficiary.get("name"));
+  const rows = await db.collection("iqBeneficiaryCatalog").where("rootId", "==", rootId).where("catalog", "==", input.catalog).where("key", "==", account.key).get();
+  const decision = resolveIqLink(beneficiaryName, rowsOfPartner(rows.docs.map(doc => doc.data() as IqCatalogRow), profile.partnerId));
+  if (decision.status !== "LINKED") return false;
+  await settle({ rootId, methodId: input.methodId, catalog: input.catalog, profile, beneficiaryName, method, account }, decision, "CATALOG");
+  return true;
+}
+
 // A created account waits for IQ's conciliation. This reads IQ again, only for that associate and account, and links it once IQ shows it
 // conciliated. Not found, still pending or ambiguous leave the entry as it is (a person already sees it as pending).
 export async function recheckConciliation(input: { methodId: string; catalog: string; ports: IqLinkPorts; nowMs?: number; safety?: SafetyRuntime }): Promise<LinkOutcome | null> {
