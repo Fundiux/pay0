@@ -316,17 +316,32 @@ async function main() {
   assert.equal((await read("iq-other-owner")).createdBy, undefined, "an owner the IQ group does not prove is left for a person"); checks++;
   assert.equal(await ensureIqClientIdentity(db, ROOT_UID, "pay0-raw"), 0); assert.equal((await read("pay0-raw")).createdBy, undefined); checks += 2;
 
-  // Two new IQ applications reach the same already-imported invoice at once: both go to review, no balance moves
-  // and the run still completes, so a backfill month can close.
+  // Two new IQ applications reach the same already-imported invoice at once: both are applied, each exactly once.
   IQ.ELIUT["/invoices"].push(invoice("7404", 600, "2026-12-02T10:00:00"));
   IQ.ELIUT["/deposits"].push(deposit("8404", 350, "2026-12-02T11:00:00"), deposit("8405", 250, "2026-12-02T11:30:00"));
-  await run(ROOT_UID, mexico("2026-12-02T21:00:00"));
+  assert.equal((await run(ROOT_UID, mexico("2026-12-02T21:00:00"))).status, "COMPLETE"); checks++;
   IQ.ELIUT["/payment_applications"].push(application("9404", "7404", "8404", 350, "2026-12-03T09:00:00"), application("9405", "7404", "8405", 250, "2026-12-03T09:05:00"));
   const twoRun = await run(ROOT_UID, mexico("2026-12-03T21:00:00"));
-  assert.equal(twoRun.status, "COMPLETE", JSON.stringify(twoRun)); assert.equal(twoRun.groups.reduce((sum, group) => sum + group.failed, 0), 0); checks += 2;
-  assert.equal((await imported("solicitudes")).find((row) => row.originalIqEntityId === "7404").totalAbonado, 0); checks++;
-  assert.equal((await imported("pagoAplicaciones")).filter((row) => ["9404", "9405"].includes(row.originalIqEntityId)).length, 0); checks++;
-  assert.deepEqual((await reviews()).filter((row) => row.entityType === "APPLICATION" && ["9404", "9405"].includes(row.iqEntityId)).map((row) => row.code), ["P4_APPLICATION_ATOMICITY_BLOCKED", "P4_APPLICATION_ATOMICITY_BLOCKED"]); checks++;
+  assert.equal(twoRun.status, "COMPLETE", JSON.stringify(twoRun)); checks++;
+  const shared = async () => (await imported("solicitudes")).find((row) => row.originalIqEntityId === "7404");
+  assert.equal((await shared()).totalAbonado, 600); assert.equal((await shared()).saldoPendiente, 0); checks += 2;
+  assert.equal((await imported("pagoAplicaciones")).filter((row) => ["9404", "9405"].includes(row.originalIqEntityId)).length, 2); checks++;
+  await run(ROOT_UID, mexico("2026-12-03T21:30:00"));
+  assert.equal((await shared()).totalAbonado, 600, "neither application is added twice"); checks++;
+
+  // An application whose invoice balance does not prove out goes to review and does not stop the run.
+  IQ.ELIUT["/invoices"].push(invoice("7405", 900, "2026-12-04T10:00:00"));
+  IQ.ELIUT["/deposits"].push(deposit("8406", 400, "2026-12-04T11:00:00"));
+  await run(ROOT_UID, mexico("2026-12-04T21:00:00"));
+  const odd = (await imported("solicitudes")).find((row) => row.originalIqEntityId === "7405");
+  await db.doc(`solicitudes/${odd.id}`).update({ totalAbonado: 100, saldoPendiente: 800 });
+  IQ.ELIUT["/payment_applications"].push(application("9406", "7405", "8406", 400, "2026-12-05T09:00:00"));
+  const blockedRun = await run(ROOT_UID, mexico("2026-12-05T21:00:00"));
+  assert.equal(blockedRun.status, "COMPLETE", JSON.stringify(blockedRun)); checks++;
+  assert.equal(blockedRun.groups.reduce((sum, group) => sum + group.failed, 0), 0); checks++;
+  assert.equal((await reviews()).find((row) => row.entityType === "APPLICATION" && row.iqEntityId === "9406")?.code, "P4_APPLICATION_ATOMICITY_BLOCKED"); checks++;
+  assert.equal((await db.doc(`solicitudes/${odd.id}`).get()).get("totalAbonado"), 100, "a blocked application moves no balance"); checks++;
+  assert.equal((await imported("pagoAplicaciones")).filter((row) => row.originalIqEntityId === "9406").length, 0); checks++;
 
   // Historical backfill per user: a user switched off imports nothing and keeps its month; switched on, it resumes there.
   const { runIqBackfillForRoot } = require(lib("iqDailySync/backfill.js"));

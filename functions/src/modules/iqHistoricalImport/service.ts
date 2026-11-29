@@ -457,12 +457,13 @@ export type P4ExecuteActionOptions = { importMode?: "DAILY_SYNC" };
 const sameCents=(left:unknown,right:unknown)=>Number.isFinite(Number(left))&&Number.isFinite(Number(right))&&Math.round(Number(left)*100)===Math.round(Number(right)*100);
 /**
  * Daily sync only: a new IQ application whose invoice/deposit was imported from IQ on an earlier day. The parent
- * balance is moved forward exactly once, and only when the parent's current balance plus this application equals,
- * to the cent, the balance the planner derived from IQ's full application graph. Anything else (PAY0-native parent,
- * several new applications on the parent, any other assessment failure) stays blocked and goes to review.
- * Idempotent: once applied, the parent equals the planned balance and the application target exists.
+ * balance is moved forward once per application, and only when the parent's current balance plus every new application
+ * of that parent still to be applied in this plan equals, to the cent, the balance the planner derived from IQ's full
+ * application graph. Anything else (PAY0-native parent, a total that does not match, any other assessment failure)
+ * stays blocked and goes to review. Idempotent: a completed application is never counted or added again, and the
+ * parent status moves only with the last one.
  */
-function dailyExistingParentPatch(parent:P4Action,application:P4Action,current:Record<string,unknown>,reasons:string[]):Record<string,unknown>|null{
+export function dailyExistingParentPatch(parent:P4Action,application:P4Action,current:Record<string,unknown>,reasons:string[],otherPendingAmounts:number[]=[]):Record<string,unknown>|null{
   const balanceReason=parent.entityType==="SOLICITUD"?"SOLICITUD_BALANCE":"PAYMENT_BALANCE";
   if(!reasons.length||reasons.some(reason=>reason!==balanceReason))return null;
   if(current.source!=="IQ_IMPORT"||clean(current.originalIqEntityId)!==parent.iqEntityId||clean(current.canonicalIqGroupId)!==parent.canonicalGroupId)return null;
@@ -470,8 +471,15 @@ function dailyExistingParentPatch(parent:P4Action,application:P4Action,current:R
   const amount=Number(application.after.montoAplicado);if(!Number.isFinite(amount)||amount<=0)return null;
   const [appliedField,openField]=parent.entityType==="SOLICITUD"?["totalAbonado","saldoPendiente"]:["totalAplicado","saldoDisponible"];
   const plannedApplied=parent.after[appliedField],plannedOpen=parent.after[openField];
-  if(!sameCents(Number(current[appliedField]||0)+amount,plannedApplied)||!sameCents(Number(current[openField])-amount,plannedOpen)||Number(plannedOpen)<0)return null;
-  return{[appliedField]:Number(plannedApplied),[openField]:Number(plannedOpen),...(clean(parent.after.status)?{status:parent.after.status}:{})};
+  if(otherPendingAmounts.some(value=>!Number.isFinite(value)||value<=0))return null;
+  const pending=amount+otherPendingAmounts.reduce((sum,value)=>sum+value,0);
+  if(!sameCents(Number(current[appliedField]||0)+pending,plannedApplied)||!sameCents(Number(current[openField])-pending,plannedOpen)||Number(plannedOpen)<0)return null;
+  const cents=(value:number)=>Math.round(value*100)/100,last=!otherPendingAmounts.length;
+  return{[appliedField]:cents(Number(current[appliedField]||0)+amount),[openField]:cents(Number(current[openField])-amount),...(last&&clean(parent.after.status)?{status:parent.after.status}:{})};
+}
+/** The other new applications of the same parent in this plan. */
+export function siblingNewApplications(manifest:P4Manifest,parent:P4Action,application:P4Action):P4Action[]{
+  return manifest.actions.filter(row=>row.entityType==="APPLICATION"&&row.actionId!==application.actionId&&["CREATE_HISTORICAL","DEPENDENCY_IMPORT"].includes(row.operation)&&(row.dependencies||[]).includes(parent.actionId));
 }
 export async function executeAction(ctx: Context, runId: string, manifest: P4Manifest, action: P4Action, phasedBalances = false, stateReader?: P4CurrentStateReader, verifiedTargets?: Set<string>, options: P4ExecuteActionOptions = {}): Promise<ExecutionActionResult> {
   if (options.importMode === "DAILY_SYNC" && !["CREATE_HISTORICAL", "DEPENDENCY_IMPORT", "NO_OP", "EXISTING"].includes(action.operation)) throw new P4EngineError("P4_DAILY_SYNC_OPERATION_FORBIDDEN", `La sincronización diaria sólo crea registros faltantes: ${action.operation}.`);
@@ -539,7 +547,12 @@ export async function executeAction(ctx: Context, runId: string, manifest: P4Man
         if(!parentSnap.exists)throw new P4EngineError("P4_APPLICATION_ATOMICITY_BLOCKED",`Parent ausente para ${action.actionId}.`);
         const assessment=assessApplicationParent({parentAction:parent,applicationAction:action,current:(parentSnap.data()||{}) as Record<string,unknown>,manifest});
         if(!assessment.valid){
-          const dailyPatch=options.importMode==="DAILY_SYNC"?dailyExistingParentPatch(parent,action,(parentSnap.data()||{}) as Record<string,unknown>,assessment.reasons):null;
+          const otherPending:number[]=[];
+          if(options.importMode==="DAILY_SYNC")for(const sibling of siblingNewApplications(manifest,parent,action)){
+            const done=await tx.get(actionDoc(runId,sibling.actionId));
+            if(done.get("status")!=="COMPLETED")otherPending.push(Number(sibling.after.montoAplicado));
+          }
+          const dailyPatch=options.importMode==="DAILY_SYNC"?dailyExistingParentPatch(parent,action,(parentSnap.data()||{}) as Record<string,unknown>,assessment.reasons,otherPending):null;
           if(!dailyPatch)throw new P4EngineError("P4_APPLICATION_ATOMICITY_BLOCKED",`Parent ${parent.iqEntityId} no verificable: ${assessment.reasons.join(",")}.`);
           validatedParents.push(parent);
           parentMutations.push({ action: parent, ref, snap: parentSnap, fields: Object.keys(dailyPatch), patch: dailyPatch });
