@@ -9,6 +9,7 @@ import { loadIqCanonicalProfileById, openIqCanonicalSession } from "../iq/iqCano
 import { fetchIq } from "../iq/iqHttpClient";
 import { resolveIqPay0Identity } from "../iq/iqPay0Identity";
 import { P4_PLAN_GROUPS, type Pay0PlanRow } from "../iqHistoricalImport/planner";
+import { ensureIqClientNumber } from "./clientNumber";
 
 /**
  * Creates in PAY0 the client of an operation made in IQ when PAY0 does not have it (owner decision 2026-11-23:
@@ -107,6 +108,8 @@ export async function applyClientCreates(db: admin.firestore.Firestore, rootId: 
     });
     if (!applied) continue;
     written.push(create);
+    // Same consecutive number PAY0 gives a client created by a person; the dispersion import retries it if this fails.
+    await ensureIqClientNumber(db, rootId, create.docId).catch(() => 0);
     await logActivity({
       event: "CLIENT_CREATED_FROM_IQ", rootId, adminId: create.ownerAdminId, actorUid: CLIENT_CREATE_ACTOR_UID, actorName: "Sincronización diaria IQ", actorRole: "system",
       referenceId: create.docId, referenceType: "client",
