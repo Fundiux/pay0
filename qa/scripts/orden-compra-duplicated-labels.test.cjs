@@ -50,6 +50,30 @@ async function main() {
     console.log(`PASS ${name}: ${result.total}`);
   }
 
+  const municipal = new ExcelJS.Workbook();
+  const municipalOrder = municipal.addWorksheet("Orden de Compra");
+  for (const [address, value] of Object.entries({
+    A1: "Orden de Compra", A3: "PROVEEDOR:", C3: "Proveedor QA",
+    A7: "Razón Social:", C7: "Municipio QA", A8: "RFC:", C8: "ABC850101A49",
+    A9: "Régimen Fiscal:", C9: "Régimen QA", A16: "Método de Pago:", C16: "PPD",
+    A17: "Moneda", C17: "MXN", A18: "Forma de Pago", C18: "99", A19: "Uso de CFDI:", C19: "G03",
+    E23: "Subtotal:", F23: 100, E24: "IVA:", F24: 16, E25: "Total:", F25: 116,
+  })) municipalOrder.getCell(address).value = value;
+  for (const range of ["A3:B4", "C8:D8", "C9:D9", "C17:D17"]) municipalOrder.mergeCells(range);
+  municipalOrder.getRow(21).values = ["Cantidad", "Clave Unidad", "Clave Concepto", "Concepto", "Precio Unitario", "Importe"];
+  municipalOrder.getRow(22).values = [1, "E48", "72101500", "Mantenimiento", 100, 100];
+  const municipalFile = new File([await municipal.xlsx.writeBuffer()], "municipal.xlsx");
+  const [municipalParsed] = await parseOrdenCompraWorkbookFile(await prepareOrdenCompraAttachment(municipalFile, uploadLimit));
+  assert.equal(municipalParsed.ok, true, municipalParsed.warnings.join(", "));
+  assert.equal(municipalParsed.clienteNombre, "Municipio QA");
+  assert.equal(municipalParsed.rfc, "ABC850101A49");
+  assert.equal(municipalParsed.proveedorNombre, "Proveedor QA");
+  assert.equal(municipalParsed.tipoFactura, "PPD");
+  assert.equal(municipalParsed.moneda, "MXN");
+  assert.equal(municipalParsed.conceptoPrincipal, "Mantenimiento");
+  assert.equal(municipalParsed.total, 116);
+  console.log("PASS orden municipal con celdas combinadas");
+
   const workbook = new ExcelJS.Workbook();
   const order = workbook.addWorksheet("Orden de Compra");
   const cells = {

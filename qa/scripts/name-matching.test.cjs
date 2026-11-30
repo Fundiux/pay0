@@ -8,7 +8,7 @@ require.extensions[".ts"] = (module, filename) => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, filename);
 };
-const { coreName, matchOptionByName } = require("../../src/lib/nameMatching.ts");
+const { coreName, matchOptionByName, matchPurchaseOrderClient } = require("../../src/lib/nameMatching.ts");
 
 let checks = 0;
 const eq = (actual, expected, message) => { assert.deepEqual(actual, expected, message); checks++; };
@@ -47,5 +47,15 @@ eq(matchOptionByName(dup, "TERRA LABOR CONSULTING GROUP SA DE CV")?.value, "c9",
 eq(matchOptionByName([{ ...dup[0], iqLinked: false }, dup[1]], "Terra Labor Consulting Group")?.value, "c9", "same name: the one linked in IQ wins");
 eq(matchOptionByName([{ ...dup[0], iqLinked: true, clientNumber: 9 }, { ...dup[1], iqLinked: true, clientNumber: 9 }], "TERRA LABOR CONSULTING GROUP"), null, "no way to break the tie: nothing chosen");
 eq(matchOptionByName([dup[0], { value: "c30", label: "TERRA LABOR CONSULTING GROUP SERVICIOS", iqLinked: true, clientNumber: 1 }], "TERRA LABOR CONSULTING"), null, "different companies that only share words are never resolved by number");
+
+
+const municipalClients = [
+  { value: "one", label: "Alias registrado en IQ", rfc: "ABC850101A49" },
+  { value: "two", label: "Municipio de prueba, Nuevo León", rfc: "XYZ850101X12" },
+];
+eq(matchPurchaseOrderClient(municipalClients, "Municipio de prueba, Nuevo León", "abc850101a49")?.value, "one", "RFC verified against the scoped catalog despite display name differences");
+eq(matchPurchaseOrderClient(municipalClients, "Municipio de prueba, Nuevo León", "XXX850101X34"), null, "an explicitly different stored RFC is never selected by name");
+eq(matchPurchaseOrderClient(municipalClients, "Municipio de prueba, Nuevo León", "XAXX010101000")?.value, "two", "generic RFC cannot determine identity");
+eq(matchPurchaseOrderClient(clients, "Balzac SAPI DE CV", "ABC850101A49")?.value, "c4", "existing client without a stored RFC may still match by name");
 
 console.log(`name-matching: ${checks} checks passed`);

@@ -7,7 +7,7 @@ import { db } from "@/lib/firebaseClient";
 import { useAuth } from "@/lib/auth";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { mergeModules, normalizeRole } from "@/lib/roles";
-import { matchOptionByName } from "@/lib/nameMatching";
+import { matchOptionByName, matchPurchaseOrderClient } from "@/lib/nameMatching";
 import { listCompanies } from "@/services/companies";
 import { listScopedClients } from "@/services/clients";
 import { createSolicitud } from "@/services/solicitudes";
@@ -107,11 +107,12 @@ export default function OrdenCompraMasivaModal(props: {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
-  const clientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null }>>(
+  const clientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null; rfc?: string }>>(
     () =>
       // A merged or inactive client never receives new solicitudes: the match goes to the canonical client.
       clients.filter((client) => !String(client?.mergedInto || "").trim() && client?.active !== false).map((client) => ({
         value: String(client.id || ""),
+        rfc: client.rfc,
         iqLinked: String(client?.iqLink?.status || "").toUpperCase() === "LINKED" || Boolean(String(client?.iqClientId || "").trim()),
         clientNumber: Number(client?.clientNumber || client?.numeroCliente || 0) || null,
         label: String(
@@ -378,7 +379,7 @@ export default function OrdenCompraMasivaModal(props: {
           }
 
           parsedSheets.forEach((parsed, sheetIndex) => {
-            const clientOption = matchOptionByLabel(clientOptions, parsed.clienteNombre);
+            const clientOption = matchPurchaseOrderClient(clientOptions, parsed.clienteNombre, parsed.rfc);
             const companyOption = matchOptionByLabel(companyOptions, parsed.proveedorNombre);
             const operationOption = facturaSubtotalOperation;
 

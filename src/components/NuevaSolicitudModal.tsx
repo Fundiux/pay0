@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { matchOptionByName } from "@/lib/nameMatching";
+import { matchOptionByName, matchPurchaseOrderClient } from "@/lib/nameMatching";
 import UiSelect, { UiSelectOption } from "@/components/UiSelect";
 import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebaseClient";
@@ -91,9 +91,9 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
   );
 
   // A merged or inactive client never receives new solicitudes: automatic matching only considers the canonical ones.
-  const matchableClientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null }>>(
+  const matchableClientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null; rfc?: string }>>(
     () => clientes.filter((c: any) => !String(c?.mergedInto || "").trim() && c?.active !== false)
-      .map((c: any) => ({ value: String(c.id || ""), label: String(c.name || "Sin nombre"),
+      .map((c: any) => ({ value: String(c.id || ""), label: String(c.name || "Sin nombre"), rfc: c.rfc,
         iqLinked: String(c?.iqLink?.status || "").toUpperCase() === "LINKED" || Boolean(String(c?.iqClientId || "").trim()),
         clientNumber: Number(c?.clientNumber || c?.numeroCliente || 0) || null })),
     [clientes]
@@ -328,7 +328,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
       setOrdenCompraFile(attachment);
       setOrdenCompraParsed(parsed);
 
-      const matchedClient = matchOptionByLabel(matchableClientOptions, parsed.clienteNombre);
+      const matchedClient = matchPurchaseOrderClient(matchableClientOptions, parsed.clienteNombre, parsed.rfc);
       const matchedCompany = matchOptionByLabel(companyOptions, parsed.proveedorNombre);
       const matchedOperation = findFacturaSubtotalOperation(operationOptions);
       setSourceCompanyWarning(formData.companyId && matchedCompany && formData.companyId !== matchedCompany.value
