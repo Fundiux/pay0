@@ -5,6 +5,8 @@ import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { functions, storage } from "@/lib/firebaseClient";
 import { MATERIALIDAD_CANONICAL_DOCUMENTS } from "@/canonicos/materialidad";
 
+import { applyOcUploadClassification, prepareOrdenCompraAttachment } from "@/lib/prepareOrdenCompraAttachment";
+
 export const MAX_SOLICITUD_DOCUMENT_SIZE_BYTES = 1024 * 1024;
 
 export const SOLICITUD_DOCUMENT_TYPES = MATERIALIDAD_CANONICAL_DOCUMENTS.map(({ value, label, accept }) => ({ value, label, accept }));
@@ -35,6 +37,8 @@ type InitResp = {
 // Files stay in memory only; no business data or document is persisted locally.
 const checkpoints = new WeakMap<File, Map<string, { requestId: string; uploadId?: string; storagePath?: string; uploaded: boolean }>>();
 
+const preparedOrders = new WeakMap<File, Map<string, Promise<File>>>();
+
 export async function uploadSolicitudDoc(opts: {
   solicitudId: string;
   documentType: SolicitudDocumentType;
@@ -42,7 +46,34 @@ export async function uploadSolicitudDoc(opts: {
   file: File;
   onProgress?: (pct: number) => void;
 }) {
-  const { solicitudId, documentType, customDocumentTypeLabel, file, onProgress } = opts;
+  const { solicitudId, documentType, customDocumentTypeLabel, onProgress } = opts;
+  let file = opts.file;
+  if (documentType === "ORDEN_COMPRA") {
+    let bySolicitud = preparedOrders.get(file);
+    if (!bySolicitud) {
+      bySolicitud = new Map();
+      preparedOrders.set(file, bySolicitud);
+    }
+    let prepared = bySolicitud.get(solicitudId);
+    if (!prepared) {
+      const orders = bySolicitud;
+      const classify = httpsCallable<
+        { solicitudId: string; lines: { productCode: string; unit: string; description: string }[] },
+        { lines: { line: number; productCode?: string; unitCode?: string; method?: string }[] }
+      >(functions, CALLABLES.classifySolicitudOcForUpload);
+      prepared = prepareOrdenCompraAttachment(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES)
+        .then(attachment => applyOcUploadClassification(attachment, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, async (lines) => {
+          const response = await classify({ solicitudId, lines });
+          return response.data.lines;
+        }))
+        .catch(error => {
+          orders.delete(solicitudId);
+          throw error;
+        });
+      orders.set(solicitudId, prepared);
+    }
+    file = await prepared;
+  }
 
   if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES) {
     throw new Error("El archivo excede el limite de 1 MB.");

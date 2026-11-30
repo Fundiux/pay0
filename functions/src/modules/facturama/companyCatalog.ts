@@ -10,6 +10,7 @@ import { lookupGlobalSatConcept } from "./satGlobalCatalog";
 import { getCanonicalCatalogAttestation } from "./canonicalCatalogAttestations";
 import { canonicalSatPairExists, canonicalSatSnapshotSourceSha256 } from "./canonicalSatKeys";
 import { assertPay0Issuer } from "./issuerGuard";
+import { matchOcSatLine, type OcSatLine } from "./ocSatClassification";
 
 const REQUIRED_HEADERS = [
   "CLAVE_SAT",
@@ -43,6 +44,8 @@ export type CompanyCatalogEntry = {
   retentionRequired: "SI" | "NO";
   status: "AUTORIZADO" | "CONDICIONADO" | "REVISIÓN";
   notes: string;
+  ocGeneralFallback?: true;
+  ocDescriptionTerms?: string[];
 };
 
 function text(value: unknown, max = 1000): string {
@@ -126,6 +129,7 @@ export async function parseCompanyInvoiceCatalogWorkbook(buffer: Buffer): Promis
     const value = (row: Map<number, string>, header: string, max?: number) => text(row.get(headerToColumn.get(header) || 0), max);
     const entries: CompanyCatalogEntry[] = [];
     const seen = new Set<string>();
+    const generalConcepts = new Set<string>();
     const rowNumbers = [...rows.keys()].filter((rowNumber) => rowNumber > headerRow).sort((a, b) => a - b);
     for (const rowNumber of rowNumbers) {
       const row = rows.get(rowNumber) || new Map<number, string>();
@@ -144,6 +148,23 @@ export async function parseCompanyInvoiceCatalogWorkbook(buffer: Buffer): Promis
       if (!/^[A-Z0-9]{2,3}$/.test(unitCode)) throw new HttpsError("invalid-argument", `Fila ${rowNumber}: CLAVE_UNIDAD_SUGERIDA inválida.`);
       if (retention !== "SI" && retention !== "NO") throw new HttpsError("invalid-argument", `Fila ${rowNumber}: RETENCION_OBLIGATORIA_POR_NATURALEZA debe ser SI o NO.`);
 
+      const generalFlag = normalizedHeader(value(row, "CONCEPTO_GENERAL_OC"));
+      if (generalFlag && generalFlag !== "SI" && generalFlag !== "NO") {
+        throw new HttpsError("invalid-argument", `Fila ${rowNumber}: CONCEPTO_GENERAL_OC debe ser Sí o No.`);
+      }
+      const terms = value(row, "TERMINOS_OC", 1201).split("|").map(term => term.trim()).filter(Boolean);
+      if (terms.length > 10 || terms.some(term => term.length > 120)) {
+        throw new HttpsError("invalid-argument", `Fila ${rowNumber}: TERMINOS_OC admite hasta diez términos de máximo 120 caracteres, separados por |.`);
+      }
+      const family = value(row, "FAMILIA", 160);
+      if (generalFlag === "SI") {
+        const key = JSON.stringify([normalizedHeader(family), type]);
+        if (!family || status !== "AUTORIZADO" || generalConcepts.has(key)) {
+          throw new HttpsError("invalid-argument", `Fila ${rowNumber}: el concepto general para OC debe estar autorizado y ser único en su familia y tipo.`);
+        }
+        generalConcepts.add(key);
+      }
+
       const entry: CompanyCatalogEntry = {
         productCode,
         satDescription: value(row, "DESCRIPCION_SAT", 500),
@@ -151,12 +172,14 @@ export async function parseCompanyInvoiceCatalogWorkbook(buffer: Buffer): Promis
         unitCode,
         unit: value(row, "UNIDAD_SUGERIDA", 100),
         commercialDescription: value(row, "CONCEPTO_COMERCIAL_SUGERIDO", 1000),
-        family: value(row, "FAMILIA", 160),
+        family,
         csfSupport: value(row, "ACTIVIDAD_CSF_RESPALDO", 1000),
         corporatePurposeSupport: value(row, "OBJETO_SOCIAL_RESPALDO", 1000),
         retentionRequired: retention,
         status,
         notes: value(row, "OBSERVACIONES", 1500),
+        ...(generalFlag === "SI" ? { ocGeneralFallback: true as const } : {}),
+        ...(terms.length ? { ocDescriptionTerms: terms } : {}),
       };
       if (!entry.satDescription || !entry.unit || !entry.commercialDescription) {
         throw new HttpsError("invalid-argument", `Fila ${rowNumber}: faltan campos descriptivos obligatorios.`);
@@ -308,6 +331,63 @@ export type FiscalResolution = {
   reason?: string;
 };
 
+/** Snapshot for OC preparation only. Does not update commercial evidence or issue a CFDI. */
+export async function classifyOcCompanySatLines(input: { rootId: string; companyId: string; lines: OcSatLine[] }) {
+  const { rootId, companyId, lines } = input;
+  const review = (reason: string) => ({ status: "REVIEW_REQUIRED" as const, reason, lines: [] });
+  if (!companyId || companyId.includes("/")) return review("OC_SAT_COMPANY_UNKNOWN");
+  if (!lines.length || lines.length > MAX_CATALOG_ROWS) return review("OC_SAT_LINE_COUNT_UNSUPPORTED");
+  const [companySnap, catalogSnap] = await db.getAll(db.doc(`companies/${companyId}`), db.doc(`companyInvoiceCatalogs/${companyId}`));
+  const company = companySnap.data();
+  const catalog = catalogSnap.data();
+  if (!company || company.rootId !== rootId || company.active === false || company.isActive === false || company.isDeleted || company.deletedAt) {
+    return review("OC_SAT_COMPANY_UNKNOWN");
+  }
+  if (!catalog || catalog.rootId !== rootId || catalog.status !== ACTIVE_STATUS || !Array.isArray(catalog.entries)) {
+    return review("OC_SAT_COMPANY_CATALOG_UNAVAILABLE");
+  }
+  const companyRfc = String(company.rfc || "").trim().toUpperCase();
+  if (!/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/.test(companyRfc) || companyRfc !== catalog.companyRfc) {
+    return review("OC_SAT_CATALOG_ISSUER_MISMATCH");
+  }
+  const version = text(catalog.version, 80);
+  const sourceSha256 = String(catalog.sourceSha256 || "").trim();
+  if (!version || !/^[a-f0-9]{64}$/.test(sourceSha256)) return review("OC_SAT_CATALOG_VERSION_UNVERIFIED");
+  const attested = getCanonicalCatalogAttestation(catalog.companyRfc, sourceSha256);
+  const verifiedPairs = new Map<string, ReturnType<typeof lookupGlobalSatConcept>>();
+  const classifyLine = async (line: OcSatLine, index: number) => {
+    const match = matchOcSatLine(line, catalog.entries);
+    if (!match.entry) {
+      return { line: index + 1, reason: match.reason };
+    }
+    const { productCode, unitCode } = match.entry;
+    if (!/^\d{8}$/.test(productCode) || !/^[A-Z0-9]{2,3}$/.test(unitCode)) {
+      return { line: index + 1, reason: "OC_SAT_PAIR_INVALID" };
+    }
+    if (!attested && !canonicalSatPairExists(productCode, unitCode)) {
+      const key = `${productCode}/${unitCode}`;
+      if (!verifiedPairs.has(key)) verifiedPairs.set(key, lookupGlobalSatConcept(productCode, unitCode));
+      const global = await verifiedPairs.get(key);
+      if (!global?.product || !global?.unit) {
+        return { line: index + 1, reason: "OC_SAT_PAIR_NOT_VERIFIED" };
+      }
+    }
+    return {
+      line: index + 1, productCode, unitCode, method: match.method,
+      ...(match.entry.ocGeneralFallback === true || match.method === "GENERAL_SAT_CLASS" || ("generalConcept" in match && match.generalConcept === true)
+        ? { concept: match.entry.commercialDescription } : {}),
+    };
+  };
+  const results = [];
+  for (let start = 0; start < lines.length; start += 12) {
+    results.push(...await Promise.all(lines.slice(start, start + 12).map((line, index) => classifyLine(line, start + index))));
+  }
+  return {
+    status: results.some(line => line.reason) ? "REVIEW_REQUIRED" as const : "CLASSIFIED" as const,
+    version, sourceSha256, lines: results,
+  };
+}
+
 export async function resolveCompanyInvoiceConcept(input: { rootId: string; companyId: string; productCode: string; unitCode?: string }): Promise<FiscalResolution> {
   const catalogSnap = await db.doc(`companyInvoiceCatalogs/${input.companyId}`).get();
   if (!catalogSnap.exists) return { status: "SAT_CLASSIFICATION_REVIEW_REQUIRED", reason: "COMPANY_CATALOG_NOT_IMPORTED" };
@@ -334,5 +414,15 @@ export async function resolveCompanyInvoiceConcept(input: { rootId: string; comp
 export async function resolveSolicitudFiscalClassification(input: { rootId: string; companyId: string; solicitud: any }): Promise<FiscalResolution> {
   const productCode = text(input.solicitud?.satProductCode || input.solicitud?.claveProdServ || input.solicitud?.fiscalClassification?.productCode, 8);
   const unitCode = text(input.solicitud?.satUnitCode || input.solicitud?.claveUnidad || input.solicitud?.fiscalClassification?.unitCode, 3).toUpperCase();
+  const classification = input.solicitud?.ocSatClassification;
+  const lines = classification?.lines;
+  // Facturama's draft uses one concept for the full amount. An OC's general
+  // concept can cover that amount only when it covers every line of that OC.
+  if (classification?.companyId === input.companyId &&
+      classification?.uploadId === input.solicitud?.ocFiscalMetadataUploadId && Array.isArray(lines) &&
+      lines.some(line => line?.concept) &&
+      (classification.status !== "CLASSIFIED" || lines.some(line => line?.productCode !== productCode || line?.unitCode !== unitCode))) {
+    return { status: "SAT_CLASSIFICATION_REVIEW_REQUIRED", reason: "OC_SAT_GENERAL_DOES_NOT_COVER_INVOICE" };
+  }
   return resolveCompanyInvoiceConcept({ rootId: input.rootId, companyId: input.companyId, productCode, unitCode });
 }

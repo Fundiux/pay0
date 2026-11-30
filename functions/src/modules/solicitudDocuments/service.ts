@@ -5,10 +5,12 @@ import { openBoundedWorkbook, createWorkbookStructureBudget, WorkbookLimitError 
 import { logActivity, logActivityTx } from "../../utils/logActivity";
 import { HttpsError } from "firebase-functions/v2/https";
 import { MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, buildSolicitudDocumentStoragePath, getSolicitudDocumentTypeLabel, normalizeSolicitudDocumentType, sanitizeDocumentLabel, sanitizeFilename } from "./domain";
+import { OC_IQ_REVIEW_MESSAGE } from "./ocIqReview";
 import { enqueueIqCreationForSolicitud } from "../iq/solicitudCreateQueueCallables";
 import { finalizeSolicitudDocumentVersionTx } from "./lifecycle";
 import { linkSolicitudToMaterialityOperationCore } from "../materiality/service";
 import { ensureAutomaticFacturamaDraftForSolicitud } from "../facturama/service";
+import { classifyOcCompanySatLines } from "../facturama/companyCatalog";
 import { belongsToPay0Dispatch } from "../facturama/issuerGuard";
 import { generateCotizacionForSolicitudCore } from "../cotizaciones/callables";
 import { generateConstanciaRecepcionForSolicitudCore } from "../constancias/service";
@@ -694,6 +696,24 @@ async function loadSolicitudOrThrow(input: {
   };
 }
 
+/** Classify the light workbook before upload. Finalization validates the stored workbook again. */
+export async function classifySolicitudOcForUploadCore(request: any) {
+  const uid = requireAuthLike(request);
+  const user = await getUser(uid);
+  if (!user || !canUploadSolicitudDocs(user)) throw new HttpsError("permission-denied", "No autorizado para subir documentos.");
+  const solicitudId = String(request.data?.solicitudId || "").trim();
+  const lines = request.data?.lines;
+  if (!solicitudId || solicitudId.includes("/") || !Array.isArray(lines) || lines.length < 1 || lines.length > 500 ||
+    lines.some(line => !line || typeof line.productCode !== "string" || line.productCode.length > 120 ||
+      typeof line.unit !== "string" || line.unit.length > 100 ||
+      typeof line.description !== "string" || line.description.length > 1000)) {
+    throw new HttpsError("invalid-argument", "Partidas inválidas para clasificar.");
+  }
+  const rootId = getRootIdFromUser(user, uid);
+  const { solicitud } = await loadSolicitudOrThrow({ solicitudId, uid, user, rootId });
+  return classifyOcCompanySatLines({ rootId, companyId: String(solicitud.companyId || solicitud.empresaId || "").trim(), lines });
+}
+
 export async function initSolicitudDocumentUploadCore(request: any) {
   const uid = requireAuthLike(request);
   const user = await getUser(uid);
@@ -722,6 +742,10 @@ export async function initSolicitudDocumentUploadCore(request: any) {
 
   if (!solicitudId || !originalName) {
     throw new HttpsError("invalid-argument", "solicitudId y originalName son obligatorios.");
+  }
+
+  if (documentType === "ORDEN_COMPRA" && !/\.xlsx$/i.test(originalName)) {
+    throw new HttpsError("invalid-argument", "La orden de compra debe ser un Excel .xlsx.");
   }
 
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
@@ -911,6 +935,13 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
 
   let finalVersion = 1;
   let didFinalize = false;
+  let ocRequiresIqReview = false;
+  const ocCompanyId = String(solicitud.companyId || solicitud.empresaId || "").trim();
+  const ocSatClassification = documentType === "ORDEN_COMPRA" && ocCommercialMetadata && upload.status === "PENDING"
+    ? await classifyOcCompanySatLines({ rootId, companyId: ocCompanyId, lines: ocCommercialMetadata.items }).catch(() => ({
+      status: "REVIEW_REQUIRED" as const, reason: "OC_SAT_CATALOG_READ_FAILED", lines: [],
+    }))
+    : null;
 
   await db.runTransaction(async (tx) => {
     didFinalize = false;
@@ -1000,10 +1031,23 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
         }, { merge: true });
       }
       if (documentType === "ORDEN_COMPRA") {
+        const sameIssuer = ocCompanyId === String(solicitudH4D58H.companyId || solicitudH4D58H.empresaId || "").trim();
+        ocRequiresIqReview = !sameIssuer || !ocCommercialMetadata || ocSatClassification?.status !== "CLASSIFIED" ||
+          Boolean(ocRecognition && ocRecognition.status !== "ACCEPTED");
         // Why the active OC was or was not read; reason codes and figures only.
         tx.set(solicitudRef, {
+          ocIqReview: ocRequiresIqReview
+            ? { uploadId, status: "REVIEW_REQUIRED", updatedAt: FieldValue.serverTimestamp() }
+            : FieldValue.delete(),
+          ...(ocRequiresIqReview ? {
+            iqCreateQueueStatus: "REVIEW_REQUIRED_OC",
+            iqCreateQueueLastError: OC_IQ_REVIEW_MESSAGE,
+          } : {}),
           ocRecognition: ocRecognition
             ? { ...recognitionSummary(ocRecognition), uploadId, updatedAt: FieldValue.serverTimestamp() }
+            : FieldValue.delete(),
+          ocSatClassification: ocSatClassification && sameIssuer
+            ? { ...ocSatClassification, uploadId, companyId: ocCompanyId, evaluatedAt: FieldValue.serverTimestamp() }
             : FieldValue.delete(),
         }, { merge: true });
       }
@@ -1039,7 +1083,7 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
       uid,
     });
 
-    if (Object.keys(iqUnlockPatchH4D58H).length > 0) {
+    if (!ocRequiresIqReview && Object.keys(iqUnlockPatchH4D58H).length > 0) {
       tx.set(solicitudRef, iqUnlockPatchH4D58H, { merge: true });
     }
     // H4_D58H_B1_SOLICITUD_DOC_UNLOCK_WRITE
@@ -1133,7 +1177,7 @@ logActivityTx(tx, db, {
   }
   operationTiming("materiality_confirmed_at", solicitudId);
 
-  if (documentType === "ORDEN_COMPRA") {
+  if (documentType === "ORDEN_COMPRA" && !ocRequiresIqReview) {
     await enqueueIqCreationForSolicitud({
       solicitudId,
       requestedBy: uid,
@@ -1265,7 +1309,7 @@ export async function deactivateSolicitudDocumentCore(request: any) {
 
   const solicitudId = String(upload.solicitudId || upload.entityId || "").trim();
 
-  await loadSolicitudOrThrow({
+  const { solicitudRef } = await loadSolicitudOrThrow({
     solicitudId,
     uid,
     user,
@@ -1273,13 +1317,21 @@ export async function deactivateSolicitudDocumentCore(request: any) {
   });
 
   
-  await uploadRef.update({
-    active: false,
-    status: "INACTIVE",
-    deactivatedBy: uid,
-    deactivatedUsername: getUsername(user, uid),
-    deactivatedAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
+  await db.runTransaction(async tx => {
+    const current = await tx.get(solicitudRef);
+    tx.update(uploadRef, {
+      active: false,
+      status: "INACTIVE",
+      deactivatedBy: uid,
+      deactivatedUsername: getUsername(user, uid),
+      deactivatedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    const reviewFields = ["ocIqReview", "ocRecognition", "ocSatClassification"]
+      .filter(field => current.get(`${field}.uploadId`) === uploadId);
+    if (reviewFields.length) {
+      tx.update(solicitudRef, Object.fromEntries(reviewFields.map(field => [field, FieldValue.delete()])));
+    }
   });
 
     await logActivity({

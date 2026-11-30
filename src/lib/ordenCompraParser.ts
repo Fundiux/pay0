@@ -165,7 +165,7 @@ function parseSingleSheet(params: {
     legacyField("D9", ["rfc cliente", "rfc del cliente", "rfc", "r.f.c."]);
   const metodoPago = isNewIqLayout ? cleanText(cellValue(sheet, "N9")) :
     legacyField("D17", ["metodo de pago", "metodo pago"]);
-  const moneda = isNewIqLayout ? cleanText(cellValue(sheet, "N27")) :
+  const moneda = isNewIqLayout ? (cleanText(rows.find((row) => normalizeLabel(row?.[14]) === "iva")?.[13]) || cleanText(cellValue(sheet, "N27"))) :
     legacyField("D18", ["moneda"]);
   const formaPago = isNewIqLayout ? cleanText(cellValue(sheet, "N10")) :
     legacyField("D19", ["forma de pago", "forma pago"]);
@@ -360,6 +360,10 @@ export async function parseOrdenCompraWorkbookFile(
   file: File,
 ): Promise<ParsedOrdenCompra[]> {
   const sheets = await readSpreadsheetFile(file, { visibleOnly: true });
+  return parseOrdenCompraSheets(file, sheets);
+}
+
+export function parseOrdenCompraSheets(file: File, sheets: SpreadsheetSheet[]): ParsedOrdenCompra[] {
   const parsedLegacy = parseOrdenCompraWorkbookFileLegacyH4D83A1(file, sheets);
 
   let semanticBySheet =

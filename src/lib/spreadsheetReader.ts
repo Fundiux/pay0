@@ -1,3 +1,5 @@
+import type { Worksheet } from "exceljs";
+
 export type SpreadsheetSheet = {
   name: string;
   rows: unknown[][];
@@ -207,20 +209,21 @@ export async function readSpreadsheetFile(
   const worksheets = visibleOnly
     ? workbook.worksheets.filter((worksheet) => worksheet.state === "visible")
     : workbook.worksheets;
-  return worksheets.map((worksheet) => {
-    assertSheetSize(worksheet.rowCount, worksheet.columnCount);
-    const rows: unknown[][] = [];
-    worksheet.eachRow({ includeEmpty: true }, (row, rowNumber) => {
-      const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-      rows[rowNumber - 1] = Array.from(values, normalizeCellValue);
-    });
+  return worksheets.map(readSpreadsheetWorksheet);
+}
 
-    return {
-      name: worksheet.name,
-      rows,
-      cell: (address: string) => normalizeCellValue(worksheet.getCell(address).value),
-    };
+export function readSpreadsheetWorksheet(worksheet: Worksheet): SpreadsheetSheet {
+  assertSheetSize(worksheet.rowCount, worksheet.columnCount);
+  const rows: unknown[][] = [];
+  worksheet.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+    const values = Array.isArray(row.values) ? row.values.slice(1) : [];
+    rows[rowNumber - 1] = Array.from(values, normalizeCellValue);
   });
+  return {
+    name: worksheet.name,
+    rows,
+    cell: (address: string) => normalizeCellValue(worksheet.getCell(address).value),
+  };
 }
 
 export async function downloadSpreadsheetFile(
