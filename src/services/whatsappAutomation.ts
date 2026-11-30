@@ -93,3 +93,15 @@ export async function setWhatsAppAutomationEnabled(
     message: result.data.message || "",
   };
 }
+
+export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean };
+
+export async function listWhatsAppUserSendSwitches(): Promise<WhatsAppUserSendSwitch[]> {
+  const result = await httpsCallable<Record<string, never>, { userSend?: WhatsAppUserSendSwitch[] }>(functions, "getWhatsAppAutomationConfig")({});
+  return result.data?.userSend || [];
+}
+
+export async function setWhatsAppUserSendEnabled(userId: string, enabled: boolean): Promise<WhatsAppUserSendSwitch[]> {
+  const result = await httpsCallable<{ userId: string; enabled: boolean }, { users: WhatsAppUserSendSwitch[] }>(functions, "setWhatsAppUserSendEnabled")({ userId, enabled });
+  return result.data.users;
+}

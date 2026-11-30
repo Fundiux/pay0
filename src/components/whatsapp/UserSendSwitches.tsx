@@ -1,0 +1,65 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { listWhatsAppUserSendSwitches, setWhatsAppUserSendEnabled, type WhatsAppUserSendSwitch } from "@/services/whatsappAutomation";
+
+/** Superadmin only: the server rejects everyone else, and the section stays hidden for them. */
+export function UserSendSwitches() {
+  const [users, setUsers] = useState<WhatsAppUserSendSwitch[] | null>(null);
+  const [saving, setSaving] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    listWhatsAppUserSendSwitches()
+      .then((rows) => { if (alive) setUsers(rows); })
+      .catch((err) => { if (alive && !String(err?.code || "").includes("permission-denied")) setError("No se pudo cargar el envío por usuario."); });
+    return () => { alive = false; };
+  }, []);
+
+  async function toggle(user: WhatsAppUserSendSwitch) {
+    const next = !user.enabled;
+    if (next && !window.confirm(`¿Activar el envío por WhatsApp de ${user.name}? Sus documentos nuevos podrán llegar a sus clientes.`)) return;
+    setSaving(user.userId);
+    setError("");
+    try {
+      setUsers(await setWhatsAppUserSendEnabled(user.userId, next));
+    } catch {
+      setError("No se pudo guardar el cambio.");
+    } finally {
+      setSaving("");
+    }
+  }
+
+  if (!users && !error) return null;
+  return (
+    <section className="rounded-xl border border-white/10 bg-white/5 p-4">
+      <h2 className="text-lg font-semibold">Envío por usuario</h2>
+      <p className="mt-1 text-sm text-slate-400">
+        Un envío sale solo si el interruptor general y el del usuario están activados. Lo que se detenga mientras el usuario está bloqueado no se envía después.
+      </p>
+      {error ? <p className="mt-2 text-sm text-rose-300">{error}</p> : null}
+      <ul className="mt-3 divide-y divide-white/10">
+        {(users || []).map((user) => (
+          <li key={user.userId} className="flex items-center justify-between gap-3 py-2">
+            <div>
+              <div className="font-medium">{user.name}</div>
+              <div className="text-xs text-slate-400">
+                {user.enabled ? "Envío activado" : "Envío bloqueado"}
+                {user.receiptsAlwaysBlocked ? " · Sus comprobantes de dispersión no se envían nunca" : ""}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={saving !== ""}
+              onClick={() => toggle(user)}
+              className={`rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50 ${user.enabled ? "border-rose-400/30 bg-rose-400/10 text-rose-100" : "border-emerald-400/30 bg-emerald-400/10 text-emerald-100"}`}
+            >
+              {saving === user.userId ? "Guardando..." : user.enabled ? "Bloquear" : "Activar"}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

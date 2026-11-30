@@ -66,7 +66,7 @@ export async function runInternalChat(rootId: string, nowMs = Date.now()) {
       const stamp = { createdAt: FieldValue.serverTimestamp(), releasedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
       tx.create(jobRef, {
         rootId, channel: "WHATSAPP", sourceType: "GRUPO_RESPUESTA", sourceId: reply.messageId, clienteId: group.ownerAdminId, clienteNombre: null,
-        message: "respuesta en grupo interno", caption: reply.text, textBody: reply.text, status: "READY_FOR_SEND", releaseStatus: "RELEASED", origin: "AUTOMATIC",
+        message: "respuesta en grupo interno", internalTeam: true, caption: reply.text, textBody: reply.text, status: "READY_FOR_SEND", releaseStatus: "RELEASED", origin: "AUTOMATIC",
         deliveryMode: "MULTI_TARGET", targetLabel: group.name || "Grupo interno", targetChatId: reply.chatId, targetChatName: group.name || "Grupo interno", targetChatType: "GROUP",
         targetDestinationsCount: 1, replyKind: reply.kind, releasedAtMs: nowMs, ...(reply.mentionMessageId ? { mentionInboundMessageId: reply.mentionMessageId } : {}), ...stamp,
       });

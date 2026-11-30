@@ -30,10 +30,10 @@ const statusOf = async (id, deliveryId) => ({ job: (await db.doc(`documentDelive
 const failed = (over = {}) => ({ status: 'ERROR', lastError: 'PRE_SEND_FAILED', errorAt: at(NOW - 20 * 60000), ...over });
 
 (async () => {
-  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ enabled: true, rootId });
+  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ enabled: true, rootId, userSendEnabled: { [`${run}-user`]: true } });
   await db.doc(`whatsappQrConnectorBindings/${bindingId}`).set({ id: bindingId, rootId, agentId: 'hugo', state: 'ACTIVE', generation: 1, ownerUid: `${run}-owner` });
   await db.doc(`whatsappQrConnectors/${bindingId}`).set({ bindingId, rootId, status: 'CONNECTED', lastSeenAt: at(NOW - 30 * 1000) });
-  await db.doc(`clients/${clientId}`).set({ rootId, nombre: 'Cliente' });
+  await db.doc(`clients/${clientId}`).set({ rootId, nombre: 'Cliente', adminId: `${run}-user` });
 
   await ok('failed-pre-send-delivery-returns-to-the-queue-once-with-audit', async () => {
     await job('retry', { status: 'ERROR' }, [['d1', failed()]]);

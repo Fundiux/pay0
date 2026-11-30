@@ -19,7 +19,7 @@ const policy = require(lib + 'whatsappConnectorPolicy.js');
 const { queueAutomaticClientDelivery } = require(lib + 'whatsappAutomaticDelivery.js');
 const { processWhatsAppInvoiceAutomation } = require(lib + 'whatsappAutomationTrigger.js');
 const { releaseWhatsAppJobDeliveriesCore, resolveWhatsAppUncertainDelivery } = require(lib + 'whatsappReleaseCallables.js');
-const { setWhatsAppAutomationEnabled } = require(lib + 'whatsappAutomationCallables.js');
+const { setWhatsAppAutomationEnabled, setWhatsAppUserSendEnabled } = require(lib + 'whatsappAutomationCallables.js');
 const { mexicoDayStartMs } = require(lib + 'whatsappDeliveryDomain.js');
 const { createWorkerKey, createAuthorityTransport } = require('../../tools/whatsapp-qr-connector/connectorAuthority.cjs');
 const { runEnrolledConnector } = require('../../tools/whatsapp-qr-connector/enrolledConnector.cjs');
@@ -73,7 +73,9 @@ async function queueQuotation() {
 
 (async () => {
   await db.doc(`users/${ownerUid}`).set({ role: 'superadmin', rootId, active: true });
-  await db.doc(`clients/${clientId}`).set({ rootId, name: 'Cliente Norte', whatsapp: '5215550000000' });
+  await db.doc(`clients/${clientId}`).set({ rootId, adminId: ownerUid, name: 'Cliente Norte', whatsapp: '5215550000000' });
+  // Every user starts with sending OFF; the suite's owner is turned ON (the master switch is set by merge later on).
+  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ rootId, userSendEnabled: { [ownerUid]: true } }, { merge: true });
   const hugo = await enroll('hugo');
   const maria = await enroll('maria');
   await db.doc(`whatsappAgentChats/${hugo.binding.id}__${encodeURIComponent(group)}`).set({ rootId, bindingId: hugo.binding.id, chatId: group, name: 'Cliente Norte - Documentos', isGroup: true, active: true });
@@ -87,7 +89,7 @@ async function queueQuotation() {
     assert.equal(claim.delivery, null);
     assert.equal(claim.reason, 'AUTOMATION_OFF');
   });
-  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ rootId, enabled: true });
+  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ rootId, enabled: true }, { merge: true });
 
   let jobId;
   await test('trigger-creates-released-job-routed-to-hugo-group', async () => {
@@ -328,6 +330,36 @@ async function queueQuotation() {
     }
     assert.deepEqual((await deliveriesOf(jobId)).map(delivery => [delivery.status, delivery.omitReason]), [['OMITTED', 'OWNER_RECEIPT_BLOCKED']]);
     assert.equal((await job(jobId)).status, 'OMITTED');
+  });
+
+  await test('a-user-with-sending-off-queues-nothing-and-what-was-waiting-is-dropped', async () => {
+    const config = db.doc(`whatsappAutomationConfigs/${rootId}`);
+    const send = value => config.set({ userSendEnabled: { [ownerUid]: value } }, { merge: true });
+    const link = suffix => queueAutomaticClientDelivery({ rootId, sourceType: 'CONSTANCIA_FIRMA_LINK', sourceId: `${run}-user-${suffix}`, clienteId: clientId, caption: 'Firma.', textBody: 'Hola.', linkToken: 'x'.repeat(30), notes: 'test' });
+    await send(false);
+    assert.equal(await link('off'), 'USER_SEND_OFF');
+    assert.equal((await db.collection('documentDeliveryJobs').where('sourceId', '==', `${run}-user-off`).get()).size, 0);
+    // Queued while ON, switched OFF before Hugo takes it: never handed over, and it leaves the queue.
+    const jobId = `${run}-job-user-waiting`;
+    await db.doc(`documentDeliveryJobs/${jobId}`).set({ rootId, channel: 'WHATSAPP', sourceType: 'COTIZACION_PDF', sourceId: `${run}-user-waiting`, clienteId: clientId, status: 'READY_FOR_SEND',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(), documents: [{ storagePath: `roots/${rootId}/x.pdf`, fileName: 'x.pdf' }] });
+    await db.doc(`documentDeliveryJobs/${jobId}/deliveries/d1`).set({ rootId, status: 'PENDING_SEND', chatId: group, chatName: 'Cliente Norte - Documentos' });
+    for (let index = 0; index < 30; index += 1) {
+      const claim = (await hugo.transport.operate('CLAIM_DELIVERY', {})).delivery;
+      if (!claim) break;
+      assert.notEqual(claim.jobId, jobId);
+    }
+    assert.deepEqual((await deliveriesOf(jobId)).map(delivery => [delivery.status, delivery.omitReason]), [['OMITTED', 'USER_SEND_OFF']]);
+    assert.equal((await job(jobId)).status, 'OMITTED');
+    // The user switch is separate from the master switch, only for superadmin, and BETELL's receipts stay blocked even when ON.
+    await assert.rejects(() => setWhatsAppUserSendEnabled.run({ auth: { uid: 'nobody' }, data: { userId: ownerUid, enabled: true } }));
+    const saved = await setWhatsAppUserSendEnabled.run({ auth: { uid: ownerUid }, data: { userId: ownerUid, enabled: true } });
+    assert.deepEqual(saved.users.map(user => [user.userId, user.enabled]), [[ownerUid, true]]);
+    assert.equal((await config.get()).get('enabled'), true);
+    const betell = 'lcOz4nO5DTbksM3Lbz3hJcCpCdu1';
+    await config.set({ userSendEnabled: { [betell]: true } }, { merge: true });
+    await db.doc(`clientDispersions/${run}-betell-on`).set({ rootId, clientId, adminId: betell });
+    assert.equal(await queueAutomaticClientDelivery({ rootId, sourceType: 'DISPERSION_COMPROBANTE', sourceId: `${run}-betell-on`, clienteId: clientId, caption: 'c', notes: 'test' }), 'OWNER_RECEIPT_BLOCKED');
   });
 
   await test('receipt-certificate-only-after-signature', async () => {

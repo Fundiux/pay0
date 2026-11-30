@@ -2,7 +2,8 @@ import * as admin from "firebase-admin";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { logActivity } from "../../utils/logActivity";
 import { findDocumentSenderBinding } from "./whatsappRoutes";
-import { isWithinHugoHours } from "./whatsappDeliveryDomain";
+import { isWithinHugoHours, RECEIPT_BLOCKED_OWNER_IDS } from "./whatsappDeliveryDomain";
+import { USER_SEND_FIELD } from "./whatsappUserSendGate";
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -246,6 +247,48 @@ export async function readWhatsAppAutomationState(rootId: string) {
   };
 }
 
+/** The users who own clients (superadmin and admin) of this root, each with their send switch. */
+async function listUserSendSwitches(rootId: string) {
+  const [users, rootUser, config] = await Promise.all([
+    db.collection("users").where("rootId", "==", rootId).limit(200).get(),
+    db.collection("users").doc(rootId).get(),
+    db.collection("whatsappAutomationConfigs").doc(rootId).get(),
+  ]);
+  const switches = asRecord(config.get(USER_SEND_FIELD));
+  const byId = new Map<string, Record<string, any>>(users.docs.map((doc) => [doc.id, asRecord(doc.data())]));
+  if (rootUser.exists) byId.set(rootUser.id, asRecord(rootUser.data()));
+  return [...byId]
+    .filter(([, user]) => ["superadmin", "admin"].includes(cleanText(user.role).toLowerCase()) && user.active !== false)
+    .map(([userId, user]) => ({
+      userId,
+      name: cleanText(user.username || user.nombreUsuario || user.displayName || user.nombre) || "Usuario sin nombre",
+      enabled: switches[userId] === true,
+      receiptsAlwaysBlocked: RECEIPT_BLOCKED_OWNER_IDS.has(userId),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "es"));
+}
+
+export const setWhatsAppUserSendEnabled = onCall({ cors: true, timeoutSeconds: 30, memory: "256MiB" }, async (request) => {
+  const auth = await getAuthContext(request);
+  assertSuperAdmin(auth);
+  const userId = cleanText(request.data?.userId);
+  const enabled = request.data?.enabled;
+  if (!userId || typeof enabled !== "boolean") throw new HttpsError("invalid-argument", "Usuario y estado requeridos.");
+  const target = (await listUserSendSwitches(auth.rootId)).find((user) => user.userId === userId);
+  if (!target) throw new HttpsError("not-found", "Usuario no disponible.");
+  // Nested merge: only this user's switch changes. Turning it on never queues anything older.
+  await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
+    { rootId: auth.rootId, [USER_SEND_FIELD]: { [userId]: enabled } }, { merge: true });
+  await logActivity({
+    event: enabled ? "WHATSAPP_ENVIO_USUARIO_ACTIVADO" : "WHATSAPP_ENVIO_USUARIO_BLOQUEADO",
+    rootId: auth.rootId, adminId: auth.rootId, actorUid: auth.uid, actorName: actorName(auth), actorUsername: actorName(auth), actorRole: auth.role,
+    referenceId: userId, referenceType: "whatsapp_automation", entityId: userId, entityType: "whatsapp_automation",
+    description: `Envio por WhatsApp ${enabled ? "activado" : "bloqueado"} para ${target.name}.`,
+    extra: { enabled },
+  }).catch(() => undefined);
+  return { ok: true, users: await listUserSendSwitches(auth.rootId) };
+});
+
 export const getWhatsAppAutomationConfig = onCall(
   {
     cors: true,
@@ -262,6 +305,7 @@ export const getWhatsAppAutomationConfig = onCall(
     return {
       ok: true,
       data,
+      userSend: await listUserSendSwitches(auth.rootId),
       message: "Configuracion de automatizacion WhatsApp cargada.",
     };
   },

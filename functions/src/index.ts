@@ -197,7 +197,7 @@ export {
 export { releaseWhatsAppJobDeliveries, retryWhatsAppJobErrors, resolveWhatsAppUncertainDelivery } from "./modules/documentDelivery/whatsappReleaseCallables";
 export { recoverWhatsAppDeliveries } from "./modules/documentDelivery/whatsappRecoverySweep";
 export { getWhatsAppAgentObservers, saveWhatsAppAgentObservers } from "./modules/documentDelivery/whatsappObserverCallables";
-export { getWhatsAppAutomationConfig, setWhatsAppAutomationEnabled } from "./modules/documentDelivery/whatsappAutomationCallables";
+export { getWhatsAppAutomationConfig, setWhatsAppAutomationEnabled, setWhatsAppUserSendEnabled } from "./modules/documentDelivery/whatsappAutomationCallables";
 export { processWhatsAppInvoiceAutomation } from "./modules/documentDelivery/whatsappAutomationTrigger";
 export { releaseForwardOnlyDispersionReservationOnTerminal } from "./modules/dispatchBalances/forwardOnlyTriggers";
 export {

@@ -422,6 +422,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   setWhatsAppGroupAgentMode: { module: "./modules/whatsappAutoReply/modeCallables", export: "setWhatsAppGroupAgentMode" },
   setWhatsAppInternalGroup: { module: "./modules/documentDelivery/clientWhatsappGroups", export: "setWhatsAppInternalGroup" },
   setWhatsAppReplySimulation: { module: "./modules/whatsappAutoReply/simulationCallables", export: "setWhatsAppReplySimulation" },
+  setWhatsAppUserSendEnabled: { module: "./modules/documentDelivery/whatsappAutomationCallables", export: "setWhatsAppUserSendEnabled" },
   softDeleteUser: { module: "./modules/users/access", export: "softDeleteUser" },
   streamPrivateDocument: { module: "./modules/documents/documentDownloadHttp", export: "streamPrivateDocument" },
   submitDispersionCashSignature: { module: "./modules/dispersionCashReceipt/callables", export: "submitDispersionCashSignature" },

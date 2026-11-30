@@ -4,6 +4,7 @@ import { AgentConnectorsPanel } from "@/components/whatsapp/AgentConnectorsPanel
 import { GroupClientAssignment } from "@/components/whatsapp/GroupClientAssignment";
 import { DeliveryHistory } from "@/components/whatsapp/DeliveryHistory";
 import { DeliveryAlertBanner } from "@/components/whatsapp/DeliveryAlertBanner";
+import { UserSendSwitches } from "@/components/whatsapp/UserSendSwitches";
 
 export default function WhatsAppPage() {
   return (
@@ -14,6 +15,8 @@ export default function WhatsAppPage() {
       </div>
 
       <DeliveryAlertBanner />
+
+      <UserSendSwitches />
 
       <AgentConnectorsPanel />
 

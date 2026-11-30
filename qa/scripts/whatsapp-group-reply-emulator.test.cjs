@@ -63,7 +63,7 @@ const setReply = (enabled, mode) => db.doc(`whatsappAgentReplyConfigs/${replyCon
   const created = await service.create({ auth: { uid: ownerUid }, data: { publicKeyPem: key.publicKeyPem, agentId: 'hugo' } });
   const hugo = createAuthorityTransport({ baseUrl: 'https://authority.invalid', privateKeyPem: key.privateKeyPem, policy, fetchImpl: fakeFetch });
   bindingId = (await hugo.consume(created.enrollment)).binding.id;
-  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ rootId, enabled: true });
+  await db.doc(`whatsappAutomationConfigs/${rootId}`).set({ rootId, enabled: true, userSendEnabled: { [ownerUid]: true, [betell]: true } });
   await db.doc(`userOperatorNumbers/${rootId}__${betell}`).set({ rootId, userUid: betell, numbers: ['525511111111'] });
   await observe(groupA, 'Betell - Operaciones', betell);
   // The group has been observed for 80 hours: its first stored message.

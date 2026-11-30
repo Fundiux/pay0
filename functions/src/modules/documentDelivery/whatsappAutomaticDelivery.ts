@@ -1,6 +1,8 @@
 // Creates and releases automatic client deliveries. Shared by the uploads trigger and by
 // server flows that produce a client message directly (the signature link).
+import * as admin from "firebase-admin";
 import { prepareDocumentDeliveryJobCore } from "./service";
+import { sendGateBlock } from "./whatsappUserSendGate";
 import { releaseWhatsAppJobDeliveriesCore } from "./whatsappReleaseCallables";
 import { readWhatsAppAutomationState } from "./whatsappAutomationCallables";
 import { clientFacingFileName, type DeliverySourceType } from "./whatsappDeliveryDomain";
@@ -42,6 +44,14 @@ export async function queueAutomaticClientDelivery(input: AutomaticDeliveryInput
   if (!input.clienteId) {
     console.warn("[WHATSAPP AUTO] SIN CLIENTE", input.sourceType);
     return "NO_CLIENT";
+  }
+
+  const db = admin.firestore();
+  const config = (await db.doc(`whatsappAutomationConfigs/${input.rootId}`).get()).data();
+  const blocked = await sendGateBlock(db, (ref) => ref.get(), config, input);
+  if (blocked) {
+    console.log("[WHATSAPP AUTO] NO ENCOLADO", input.sourceType, blocked);
+    return blocked;
   }
 
   const prepared: any = await prepareDocumentDeliveryJobCore(
