@@ -74,21 +74,19 @@ function cellValue(sheet: any, address: string) {
 }
 
 function findValueByLabel(rows: any[][], aliases: string[]) {
-  const normalizedAliases = aliases.map(normalizeText);
+  const normalizedAliases = aliases.map(normalizeLabel);
 
   for (const row of rows) {
     if (!Array.isArray(row)) continue;
 
     for (let index = 0; index < row.length; index++) {
-      const key = normalizeText(row[index]);
-      if (!key) continue;
-
-      const matched = normalizedAliases.some((alias) => key === alias || key.includes(alias));
-      if (!matched) continue;
+      const [label, inline] = cleanText(row[index]).split(/[:：](.*)/s);
+      if (!normalizedAliases.includes(normalizeLabel(label))) continue;
+      if (inline?.trim()) return inline.trim();
 
       for (let next = index + 1; next < row.length; next++) {
         const value = row[next];
-        if (cleanText(value)) return value;
+        if (cleanText(value) && normalizeLabel(value) !== normalizeLabel(label)) return value;
       }
     }
   }
@@ -156,37 +154,36 @@ function parseSingleSheet(params: {
   const { sourceFileName, sheetName, sheet, rows } = params;
   const isNewIqLayout = isNewIqOrdenCompraLayout((address) => cellValue(sheet, address));
 
+  const legacyField = (address: string, aliases: string[]) =>
+    cleanText(findValueByLabel(rows, aliases)) || cleanText(cellValue(sheet, address));
+
   const proveedorNombre = isNewIqLayout ? cleanText(cellValue(sheet, "C4")) :
-    cleanText(cellValue(sheet, "D4")) ||
-    cleanText(findValueByLabel(rows, ["proveedor", "proveedor:", "empresa proveedor"]));
-
+    legacyField("D4", ["proveedor", "empresa proveedor", "razon social proveedor"]);
   const clienteNombre = isNewIqLayout ? cleanText(cellValue(sheet, "C7")) :
-    cleanText(cellValue(sheet, "D8")) ||
-    cleanText(findValueByLabel(rows, ["razon social", "razon social:", "cliente", "nombre cliente"]));
-
+    legacyField("D8", ["razon social", "razon social cliente", "razon social del cliente", "cliente", "nombre cliente", "nombre del cliente"]);
   const rfc = isNewIqLayout ? cleanText(cellValue(sheet, "K7")) :
-    cleanText(cellValue(sheet, "D9")) ||
-    cleanText(findValueByLabel(rows, ["rfc", "rfc:"]));
-
+    legacyField("D9", ["rfc cliente", "rfc del cliente", "rfc", "r.f.c."]);
   const metodoPago = isNewIqLayout ? cleanText(cellValue(sheet, "N9")) :
-    cleanText(cellValue(sheet, "D17")) ||
-    cleanText(findValueByLabel(rows, ["metodo de pago", "metodo pago"]));
-
-  const moneda = isNewIqLayout ? cleanText(cellValue(sheet, "N27")) :
-    cleanText(cellValue(sheet, "D18")) ||
-    cleanText(findValueByLabel(rows, ["moneda"]));
-
+    legacyField("D17", ["metodo de pago", "metodo pago"]);
+  const moneda = isNewIqLayout ? cleanText(rows.find((row) => normalizeLabel(row?.[14]) === "iva")?.[13]) :
+    legacyField("D18", ["moneda"]);
   const formaPago = isNewIqLayout ? cleanText(cellValue(sheet, "N10")) :
-    cleanText(cellValue(sheet, "D19")) ||
-    cleanText(findValueByLabel(rows, ["forma de pago", "forma pago"]));
-
+    legacyField("D19", ["forma de pago", "forma pago"]);
   const usoCfdi = isNewIqLayout ? cleanText(cellValue(sheet, "N8")) :
-    cleanText(cellValue(sheet, "D20")) ||
-    cleanText(findValueByLabel(rows, ["uso de cfdi", "uso cfdi"]));
+    legacyField("D20", ["uso de cfdi", "uso del cfdi", "uso cfdi"]);
 
+  const descriptionLabels = ["concepto", "descripcion", "descripcion del concepto"];
+  const headerRow = rows.findIndex((row) =>
+    row.some((value) => descriptionLabels.includes(normalizeLabel(value))) &&
+    row.some((value) => ["cantidad", "cant"].includes(normalizeLabel(value)))
+  );
+  const descriptionColumn = headerRow >= 0
+    ? rows[headerRow].findIndex((value) => descriptionLabels.includes(normalizeLabel(value)))
+    : -1;
   const conceptoPrincipal = isNewIqLayout ? cleanText(cellValue(sheet, "H13")) :
+    cleanText(rows[headerRow + 1]?.[descriptionColumn]) ||
     cleanText(cellValue(sheet, "E23")) ||
-    cleanText(findValueByLabel(rows, ["concepto", "descripcion", "servicio"]));
+    cleanText(findValueByLabel(rows, descriptionLabels));
 
   // Los importes se resuelven por estructura semántica, no por coordenadas.
   // El resolver posterior busca TOTAL/SUBTOTAL/IVA y sus valores cercanos,
@@ -363,6 +360,10 @@ export async function parseOrdenCompraWorkbookFile(
   file: File,
 ): Promise<ParsedOrdenCompra[]> {
   const sheets = await readSpreadsheetFile(file, { visibleOnly: true });
+  return parseOrdenCompraSheets(file, sheets);
+}
+
+export function parseOrdenCompraSheets(file: File, sheets: SpreadsheetSheet[]): ParsedOrdenCompra[] {
   const parsedLegacy = parseOrdenCompraWorkbookFileLegacyH4D83A1(file, sheets);
 
   let semanticBySheet =

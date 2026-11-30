@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { matchOptionByName } from "@/lib/nameMatching";
+import { matchOptionByName, matchPurchaseOrderClient } from "@/lib/nameMatching";
 import UiSelect, { UiSelectOption } from "@/components/UiSelect";
 import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
 import { db } from "@/lib/firebaseClient";
@@ -20,8 +20,8 @@ import { UploadCloud, X } from "lucide-react";
 import { listCompanies } from "@/services/companies";
 import { listScopedClients } from "@/services/clients";
 import { MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, uploadSolicitudDoc } from "@/lib/uploadSolicitudDoc";
-import { parseOrdenCompraFile, type ParsedOrdenCompra } from "@/lib/ordenCompraParser";
-import { prepareOrdenCompraAttachment } from "@/lib/prepareOrdenCompraAttachment";
+import type { ParsedOrdenCompra } from "@/lib/ordenCompraParser";
+import { prepareOrdenCompraWithPreview } from "@/lib/prepareOrdenCompraAttachment";
 import { parseFacturaXmlFile, type ParsedFacturaXml } from "@/lib/facturaXmlParser";
 import { findFacturaSubtotalOperation } from "@/lib/solicitudes/operationOptions";
 
@@ -91,9 +91,9 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
   );
 
   // A merged or inactive client never receives new solicitudes: automatic matching only considers the canonical ones.
-  const matchableClientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null }>>(
+  const matchableClientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null; rfc?: string }>>(
     () => clientes.filter((c: any) => !String(c?.mergedInto || "").trim() && c?.active !== false)
-      .map((c: any) => ({ value: String(c.id || ""), label: String(c.name || "Sin nombre"),
+      .map((c: any) => ({ value: String(c.id || ""), label: String(c.name || "Sin nombre"), rfc: c.rfc,
         iqLinked: String(c?.iqLink?.status || "").toUpperCase() === "LINKED" || Boolean(String(c?.iqClientId || "").trim()),
         clientNumber: Number(c?.clientNumber || c?.numeroCliente || 0) || null })),
     [clientes]
@@ -319,16 +319,12 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
     setSourceCompanyConfirmed(false);
     const sequence = ++parseSequence.current;
     try {
-      const attachment = await prepareOrdenCompraAttachment(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES);
-      const parsed = await parseOrdenCompraFile(attachment);
+      const { attachment, parsed } = await prepareOrdenCompraWithPreview(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES);
       if (sequence !== parseSequence.current) return;
-      if (attachment !== file && !parsed.ok) {
-        throw new Error(parsed.warnings.join(" ") || "La copia ligera no contiene todos los datos necesarios.");
-      }
       setOrdenCompraFile(attachment);
       setOrdenCompraParsed(parsed);
 
-      const matchedClient = matchOptionByLabel(matchableClientOptions, parsed.clienteNombre);
+      const matchedClient = matchPurchaseOrderClient(matchableClientOptions, parsed.clienteNombre, parsed.rfc);
       const matchedCompany = matchOptionByLabel(companyOptions, parsed.proveedorNombre);
       const matchedOperation = findFacturaSubtotalOperation(operationOptions);
       setSourceCompanyWarning(formData.companyId && matchedCompany && formData.companyId !== matchedCompany.value
@@ -398,8 +394,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
       ].filter(Boolean);
 
       if (filled.length > 0) {
-        const imported = attachment === file ? "" : "Se adjuntará la copia ligera. ";
-        setOrdenCompraParseMsg(imported + (
+        setOrdenCompraParseMsg("Se adjuntará la copia ligera. " + (
           missing.length > 0
             ? `OC leida. Autollenado: ${filled.join(", ")}. Falta revisar: ${missing.join(", ")}.`
             : `OC leida. Autollenado completo usando TOTAL OC y Factura subtotal.`
@@ -519,7 +514,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
   const isOrdenCompraFile = (file: File | null) => {
     if (!file) return false;
     const name = String(file.name || "").toLowerCase();
-    return name.endsWith(".xlsx") || name.endsWith(".csv");
+    return name.endsWith(".xlsx");
   };
 
   const isFacturaXmlFile = (file: File | null) => {
@@ -532,11 +527,11 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
     if (!file || submission.current || saving.current) return;
 
     if (!isOrdenCompraFile(file) && !isFacturaXmlFile(file)) {
-      alert("El archivo debe ser Orden de Compra Excel o Factura XML.");
+      alert("Selecciona una orden de compra Excel .xlsx o una factura XML.");
       return;
     }
 
-    if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES && (variant === "mat" || !/\.xlsx$/i.test(file.name))) {
+    if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES && isFacturaXmlFile(file)) {
       alert("El archivo no debe exceder 1 MB.");
       return;
     }
@@ -820,9 +815,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
               <div>
                 <div className="text-[12px] text-slate-200">Orden de Compra o Factura XML *</div>
                 <div className="text-[11px] text-slate-500">
-                  {variant === "mat"
-                    ? "Excel .xlsx, .csv o XML - max 1 MB"
-                    : "Adjunto de hasta 1 MB. La nueva OC de IQ se reduce automáticamente si excede ese límite."}
+                  Excel .xlsx o factura XML. La orden se adjunta como copia ligera.
                 </div>
               </div>
               <UploadCloud size={18} className="text-sky-300" />
@@ -833,7 +826,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
               <input
                 type="file"
                 className="hidden"
-                accept=".xlsx,.csv,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/xml,application/xml"
+                accept=".xlsx,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/xml,application/xml"
                 disabled={isSubmitting || Boolean(submission.current)}
                 onChange={(e) => {
                   setSolicitudSourceFromFile(e.target.files?.[0] || null);

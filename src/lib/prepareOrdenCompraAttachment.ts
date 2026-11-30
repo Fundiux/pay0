@@ -1,7 +1,8 @@
-import type { DataValidation, Worksheet } from "exceljs";
-import { isNewIqOrdenCompraLayout } from "./ordenCompraParser";
+import type { DataValidation, Workbook, Worksheet } from "exceljs";
+import { isNewIqOrdenCompraLayout, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
 import { normalizeOrdenCompraSheetKey } from "./ordenCompraTotalResolver";
-import { loadSpreadsheetWorkbook } from "./spreadsheetReader";
+import { loadSpreadsheetWorkbook, readSpreadsheetWorksheet } from "./spreadsheetReader";
+import { normalizeOcLabel, OC_BLOCKING_ISSUES, OC_NOTE_LABEL, parseLocaleAmount, recognizeOcFromRows, roundCents } from "../../functions/src/modules/solicitudDocuments/ocRecognition";
 
 const IQ_CATALOGS = new Set(["CP", "REGIMEN", "USO", "CLAVEUNIDAD", "CLAVEPRODSERV", "DESCRIPCIONES", "IVA"]);
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -14,26 +15,16 @@ function cellContents(sheet: Worksheet) {
   return JSON.stringify(cells);
 }
 
-export async function prepareOrdenCompraAttachment(file: File, maxBytes: number): Promise<File> {
-  if (file.size <= maxBytes) return file;
-  if (!/\.xlsx$/i.test(file.name)) throw new Error("El archivo excede el límite de 1 MB.");
+const preparedCopies = new WeakMap<File, ParsedOrdenCompra>();
 
-  const { workbook, hiddenSheetNames } = await loadSpreadsheetWorkbook(file, { visibleOnly: true });
-  const [sheet] = workbook.worksheets;
-  if (!sheet || !isNewIqOrdenCompraLayout((address) => sheet.getCell(address).value)) {
-    throw new Error("La OC excede 1 MB. Solo se puede reducir automáticamente la nueva plantilla de IQ.");
+function compactIqSheet(workbook: Workbook, sheet: Worksheet, hiddenSheetNames: string[]) {
+  if (hiddenSheetNames.some((name) => !IQ_CATALOGS.has(normalizeOrdenCompraSheetKey(name)))) {
+    throw new Error("La OC contiene hojas ocultas adicionales que PAY0 no puede quitar con seguridad.");
   }
-  if (
-    workbook.worksheets.length !== 1 ||
-    hiddenSheetNames.length === 0 ||
-    hiddenSheetNames.some((name) => !IQ_CATALOGS.has(normalizeOrdenCompraSheetKey(name)))
-  ) {
-    throw new Error("La OC contiene hojas adicionales que PAY0 no puede quitar con seguridad.");
+  // Remove the other orders only from this copy. They are processed separately in bulk.
+  for (const sibling of workbook.worksheets) {
+    if (sibling.id !== sheet.id) workbook.removeWorksheet(sibling.id);
   }
-  if (sheet.rowCount > 50000 || sheet.columnCount > 256) {
-    throw new Error("La hoja de la OC excede el límite de 50,000 filas o 256 columnas.");
-  }
-
   const catalogNames = new Set([
     ...hiddenSheetNames,
     ...workbook.definedNames.model.map(({ name }) => name),
@@ -60,25 +51,272 @@ export async function prepareOrdenCompraAttachment(file: File, maxBytes: number)
   for (const [cell, rule] of Object.entries(validations)) {
     if (rule.formulae?.some((value) => typeof value === "string" && usesCatalog(value))) delete validations[cell];
   }
+}
 
+function readCells(sheet: Worksheet) {
+  const rows: string[][] = [];
+  sheet.eachRow((row, index) => {
+    const values: string[] = [];
+    row.eachCell((cell) => {
+      if (cell.master !== cell) return;
+      if (cell.formula && (cell.result == null || typeof cell.result === "object" && !(cell.result instanceof Date))) {
+        throw new Error(`La celda ${cell.address} necesita un resultado guardado en Excel.`);
+      }
+      const value = cell.formula ? cell.result : cell.value;
+      values[Number(cell.col) - 1] = value instanceof Date ? value.toISOString().slice(0, 10) : cell.text;
+    });
+    rows[index - 1] = values;
+  });
+  return rows;
+}
+
+function iqLineHeader(rows: string[][]) {
+  const header = rows.findIndex((row) => normalizeOcLabel(row?.[7]) === "CONCEPTO" &&
+    normalizeOcLabel(row[13]) === "CANTIDAD" && normalizeOcLabel(row[15]) === "PRECIO UNITARIO" &&
+    normalizeOcLabel(row[16]) === "IMPORTE");
+  if (header < 0) throw new Error("No se encontró la tabla de partidas de la OC.");
+  return header;
+}
+
+function verifyIqLineAmounts(rows: string[][]) {
+  const header = iqLineHeader(rows);
+  let count = 0;
+  let sum = 0;
+  let subtotal: number | null = null;
+  for (const row of rows.slice(header + 1)) {
+    if (!row) continue;
+    if (normalizeOcLabel(row[14]) === "SUBTOTAL") {
+      subtotal = parseLocaleAmount(row[16]);
+      break;
+    }
+    const [description, quantity, price, amount] = [row[7], row[13], row[15], row[16]];
+    const qty = parseLocaleAmount(quantity);
+    const unitPrice = parseLocaleAmount(price);
+    const line = parseLocaleAmount(amount);
+    if (!description?.trim() && !qty && !unitPrice && !line && !row[3] && !row[6]) continue;
+    if (!description?.trim() || qty === null || qty <= 0 || unitPrice === null || line === null ||
+      Math.abs(roundCents(qty * unitPrice) - roundCents(line)) > Math.max(0.02, qty * 0.005)) {
+      throw new Error("Una partida de la OC no tiene descripción, cantidad o importe verificable.");
+    }
+    count++;
+    sum += line;
+  }
+  if (!count || subtotal === null || Math.abs(roundCents(sum) - subtotal) > Math.max(0.01, count * 0.005) + 1e-9) {
+    throw new Error("La suma de las partidas de la OC no coincide con el subtotal.");
+  }
+}
+
+function labelledValue(rows: string[][], labels: RegExp) {
+  for (const row of rows) {
+    if (!row) continue;
+    for (const [index, cell] of row.entries()) {
+      if (!cell) continue;
+      const [label, inline] = cell.split(/:(.*)/s);
+      if (labels.test(normalizeOcLabel(label))) {
+        const value = inline?.trim() || row.slice(index + 1).find((entry) => entry?.trim())?.trim();
+        if (value) return value;
+      }
+    }
+  }
+  return "";
+}
+
+async function rebuildInIqLayout(rows: string[][], sheetName: string) {
+  const recognition = recognizeOcFromRows(rows, "XLSX", {}, { preserveGridValues: true });
+  const candidate = recognition.candidate;
+  if (!candidate || recognition.issues.some((issue) => OC_BLOCKING_ISSUES.has(issue) || issue === "TABLE_HEADER_NOT_FOUND") ||
+      candidate.total === null || candidate.subtotal === null || candidate.iva === null) {
+    throw new Error("PAY0 no pudo comprobar las partidas y el total de esta hoja de la OC.");
+  }
+  if (recognition.issues.includes("IVA_DERIVED") && recognition.issues.includes("IVA_RATE_UNUSUAL")) {
+    throw new Error("PAY0 no pudo identificar el IVA de la orden.");
+  }
+  if (candidate.retention) throw new Error("La OC contiene retenciones que requieren revisión antes de convertirla a IQ.");
+
+  const ExcelJS = await import("exceljs");
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet(sheetName);
+  const firstItem = 13;
+  const subtotalRow = Math.max(26, firstItem + candidate.items.length + 1);
+  const ivaRow = subtotalRow + 1;
+  const totalRow = subtotalRow + 2;
+  const providerRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
+  const explicitClientRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:CLIENTE|RECEPTOR|COMPRADOR)$|^CUSTOMER (?:RFC|TAX ID)$/);
+  const clientRfc = explicitClientRfc || (candidate.rfcs.length === 1 && candidate.clientRfc !== providerRfc ? candidate.clientRfc : "");
+
+  for (const range of [
+    "A1:Q1", "A3:Q3", "A4:B4", "C4:O4", "A6:Q6", "A7:B7", "C7:I7", "K7:L7", "N7:Q7",
+    "A8:B8", "C8:H8", "N8:Q8", "A9:B9", "E9:H9", "J9:L9", "N9:Q9", "A10:B10", "C10:H10", "J10:L10", "N10:Q10",
+    "B12:C12", "D12:F12", "H12:M12", `A${subtotalRow}:M${subtotalRow}`, `A${ivaRow}:M${totalRow}`,
+    `N${ivaRow}:N${totalRow}`, `O${subtotalRow}:P${subtotalRow}`, `O${ivaRow}:P${ivaRow}`, `O${totalRow}:P${totalRow}`,
+  ]) sheet.mergeCells(range);
+
+  const cells = {
+    A1: "ORDEN DE COMPRA", A3: "P R O V E E D O R :", A4: "Razón Social",
+    C4: labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/),
+    P4: "Fecha", Q4: candidate.date,
+    A6: "C L I E N T E :", A7: "Razón Social",
+    C7: labelledValue(rows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(rows, /^RAZON SOCIAL$/) || candidate.clientName,
+    J7: "R.F.C.", K7: clientRfc,
+    M7: "Régimen Fiscal", N7: labelledValue(rows, /^(?:REGIMEN FISCAL(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?|TAX REGIME)$/),
+    A8: "Calle", C8: labelledValue(rows, /^(?:CALLE|DOMICILIO|DIRECCION) (?:DEL )?(?:CLIENTE|RECEPTOR)$|^(?:CALLE|BILLING ADDRESS)$/),
+    I8: "Núm. Ext.", J8: labelledValue(rows, /^(?:NUMERO|NUM|NO) (?:EXTERIOR|EXT)$/),
+    M8: "Uso del CFDI", N8: labelledValue(rows, /^USO (?:DEL? )?CFDI$/),
+    A9: "Código postal", C9: labelledValue(rows, /^(?:CODIGO POSTAL|C P|CP|ZIP CODE)(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?$/),
+    E9: labelledValue(rows, /^COLONIA$/), I9: "Municipio", J9: labelledValue(rows, /^(?:MUNICIPIO(?: DELEGACION)?|ALCALDIA)$/),
+    M9: "Método de Pago", N9: candidate.paymentMethod,
+    A10: "Localidad", C10: labelledValue(rows, /^(?:LOCALIDAD|CIUDAD)$/), I10: "Estado", J10: labelledValue(rows, /^ESTADO$/),
+    M10: "Forma de Pago", N10: labelledValue(rows, /^(?:FORMA DE PAGO|FORMA PAGO|PAYMENT FORM)$/),
+    A12: "No.", B12: "Unidad de Medida", D12: "Clave Productos y Servicios", G12: "No. de Identificación",
+    H12: "Concepto", N12: "Cantidad", O12: "Tasa IVA", P12: "Precio Unitario", Q12: "Importe",
+    [`A${subtotalRow}`]: "OBSERVACIONES",
+    [`A${ivaRow}`]: [candidate.number ? `OC ${candidate.number}` : "", labelledValue(rows, OC_NOTE_LABEL)].filter(Boolean).join("\n"),
+    [`N${subtotalRow}`]: "Moneda", [`O${subtotalRow}`]: "Subtotal", [`Q${subtotalRow}`]: candidate.subtotal,
+    [`N${ivaRow}`]: recognition.issues.includes("CURRENCY_ASSUMED_MXN") ? "" : candidate.currency,
+    [`O${ivaRow}`]: "IVA", [`Q${ivaRow}`]: candidate.iva,
+    [`O${totalRow}`]: "Total", [`Q${totalRow}`]: candidate.total,
+  };
+  for (const [address, value] of Object.entries(cells)) sheet.getCell(address).value = value === "" ? null : value;
+  candidate.items.forEach((item, index) => {
+    const row = firstItem + index;
+    for (const [first, last] of [["B", "C"], ["D", "F"], ["H", "M"]]) {
+      sheet.mergeCells(`${first}${row}:${last}${row}`);
+    }
+    sheet.getCell(`A${row}`).value = index + 1;
+    sheet.getCell(`B${row}`).value = item.unit;
+    sheet.getCell(`D${row}`).value = item.productCode;
+    sheet.getCell(`G${row}`).value = item.identifier || null;
+    sheet.getCell(`H${row}`).value = item.description;
+    sheet.getCell(`H${row}`).alignment = { wrapText: true, vertical: "middle" };
+    sheet.getCell(`N${row}`).value = item.quantity;
+    sheet.getCell(`O${row}`).value = item.taxRate || null;
+    sheet.getCell(`P${row}`).value = item.unitPrice;
+    sheet.getCell(`Q${row}`).value = item.amount;
+  });
+  sheet.getColumn("G").width = 19;
+  sheet.getColumn("N").width = 13;
+  sheet.getColumn("O").width = 12;
+  sheet.getColumn("P").width = 18;
+  sheet.getColumn("Q").width = 15;
+  for (const column of ["P", "Q"]) sheet.getColumn(column).numFmt = "#,##0.00##";
+  for (const row of [1, 3, 6, 12, subtotalRow, totalRow]) {
+    sheet.getRow(row).font = { bold: true };
+  }
+  return { workbook, sheet, expectedTotal: candidate.total };
+}
+
+async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, maxBytes: number) {
   const expected = cellContents(sheet);
   const expectedMerges = [...sheet.model.merges].sort().join(",");
   const bytes = await workbook.xlsx.writeBuffer();
   if (bytes.byteLength > maxBytes) {
-    throw new Error("La copia de la OC todavía excede el límite de 1 MB.");
+    throw new Error("La copia ligera de la OC excede el límite de 1 MB.");
   }
-
   const attachment = new File([bytes as ArrayBuffer], file.name, { type: XLSX_TYPE, lastModified: file.lastModified });
   const { workbook: verifiedWorkbook } = await loadSpreadsheetWorkbook(attachment);
   const [verified] = verifiedWorkbook.worksheets;
-  if (
-    !verified ||
-    verified.name !== sheet.name ||
-    cellContents(verified) !== expected ||
-    [...verified.model.merges].sort().join(",") !== expectedMerges
-  ) {
+  if (verifiedWorkbook.worksheets.length !== 1 || !verified || verified.name !== sheet.name ||
+    cellContents(verified) !== expected || [...verified.model.merges].sort().join(",") !== expectedMerges) {
     throw new Error("PAY0 no pudo verificar que la copia conserve los datos y las partidas de la OC.");
   }
+  const [parsed] = parseOrdenCompraSheets(attachment, [readSpreadsheetWorksheet(verified)]);
+  if (!parsed || !(parsed.total > 0)) {
+    throw new Error(parsed?.warnings.join(" ") || "La copia ligera no tiene un total verificable.");
+  }
+  preparedCopies.set(attachment, parsed);
+  return { attachment, parsed };
+}
 
+type PreparedSheet =
+  | { sheetName: string; attachment: File; parsed: ParsedOrdenCompra; error?: never }
+  | { sheetName: string; error: string; attachment?: never; parsed?: never };
+
+async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolean): Promise<PreparedSheet[]> {
+  if (!/\.xlsx$/i.test(file.name)) throw new Error("La orden de compra debe ser un Excel .xlsx.");
+  const { workbook, hiddenSheetNames } = await loadSpreadsheetWorkbook(file, { visibleOnly: true });
+  const worksheets = workbook.worksheets.filter((sheet) => sheet.state === "visible");
+  if (!worksheets.length) throw new Error("El Excel no tiene una hoja visible con la orden de compra.");
+  if (!allowMultiple && worksheets.length !== 1) {
+    throw new Error("El Excel tiene varias hojas visibles. Usa la carga masiva para preparar una copia por orden.");
+  }
+  const results: PreparedSheet[] = [];
+  for (const source of worksheets) {
+    try {
+      if (source.rowCount > 50000 || source.columnCount > 256) {
+        throw new Error("La hoja de la OC excede el límite de 50,000 filas o 256 columnas.");
+      }
+      const rows = readCells(source);
+      if (isNewIqOrdenCompraLayout((address) => source.getCell(address).text)) {
+        verifyIqLineAmounts(rows);
+        // A mixed workbook must keep the original worksheets available for the next order.
+        const copy = worksheets.length === 1 ? workbook : (await loadSpreadsheetWorkbook(file, { visibleOnly: true })).workbook;
+        const sheet = copy.getWorksheet(source.name)!;
+        compactIqSheet(copy, sheet, hiddenSheetNames);
+        results.push({ sheetName: source.name, ...await writeLightCopy(file, copy, sheet, maxBytes) });
+      } else {
+        const rebuilt = await rebuildInIqLayout(rows, source.name);
+        const prepared = await writeLightCopy(file, rebuilt.workbook, rebuilt.sheet, maxBytes);
+        if (Math.abs(prepared.parsed.total - rebuilt.expectedTotal) > 1e-9) {
+          throw new Error("El total de la copia ligera no coincide con el total de la orden.");
+        }
+        results.push({ sheetName: source.name, ...prepared });
+      }
+    } catch (error) {
+      results.push({ sheetName: source.name, error: error instanceof Error ? error.message : "No se pudo preparar la OC." });
+    }
+  }
+  return results;
+}
+
+export function prepareOrdenCompraAttachments(file: File, maxBytes: number) {
+  return prepareSheets(file, maxBytes, true);
+}
+
+export async function prepareOrdenCompraAttachment(file: File, maxBytes: number): Promise<File> {
+  const { attachment } = await prepareOrdenCompraWithPreview(file, maxBytes);
   return attachment;
+}
+
+export async function prepareOrdenCompraWithPreview(file: File, maxBytes: number) {
+  const parsed = preparedCopies.get(file);
+  if (parsed && file.size <= maxBytes) return { attachment: file, parsed };
+  const [result] = await prepareSheets(file, maxBytes, false);
+  if (!result.attachment) throw new Error(result.error);
+  return result;
+}
+
+type OcUploadLine = { productCode: string; unit: string; description: string };
+type OcUploadClassification = { line: number; productCode?: string; unitCode?: string; method?: string };
+
+export async function applyOcUploadClassification(
+  file: File,
+  maxBytes: number,
+  classify: (lines: OcUploadLine[]) => Promise<OcUploadClassification[]>,
+) {
+  const { workbook } = await loadSpreadsheetWorkbook(file);
+  const [sheet] = workbook.worksheets;
+  const rows = readCells(sheet);
+  const lines: (OcUploadLine & { row: number })[] = [];
+  for (let index = iqLineHeader(rows) + 1; index < rows.length; index++) {
+    const row = rows[index];
+    if (normalizeOcLabel(row?.[14]) === "SUBTOTAL") break;
+    if (row?.[7]?.trim()) {
+      lines.push({ row: index + 1, productCode: row[3] || "", unit: row[1] || "", description: row[7] });
+    }
+  }
+  if (lines.length > 500 || lines.every(line => line.productCode.trim())) return file;
+
+  // Unusually long descriptions remain in the file and are evaluated by the server during finalization.
+  const candidates = lines.filter(line => !line.productCode.trim() && line.description.length <= 1000 && line.unit.length <= 100);
+  if (!candidates.length) return file;
+  const classifications = await classify(candidates.map(({ productCode, unit, description }) => ({ productCode, unit, description })));
+  let changed = false;
+  for (const { line, productCode, unitCode, method } of classifications) {
+    const target = candidates[line - 1];
+    if ((method !== "GENERAL_CATALOG_FAMILY" && method !== "GENERAL_SAT_CLASS") || !target || !productCode || !/^\d{8}$/.test(productCode) || !unitCode || !/^[A-Z0-9]{2,3}$/.test(unitCode)) continue;
+    sheet.getCell(`D${target.row}`).value = productCode;
+    if (!target.unit.trim()) sheet.getCell(`B${target.row}`).value = unitCode;
+    changed = true;
+  }
+  return changed ? (await writeLightCopy(file, workbook, sheet, maxBytes)).attachment : file;
 }

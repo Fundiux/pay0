@@ -1,3 +1,6 @@
+import { normalizeClientRfc, requiresUniqueClientRfc } from "../../functions/src/modules/clients/domain";
+import { isValidRfcShape } from "../../functions/src/modules/solicitudDocuments/ocRecognition";
+
 // Tolerant matching of client and company names read from purchase orders and invoices.
 // Owner request 2026-11-24: the system must not reject a client over dots, commas or how the legal form is written
 // ("SA DE CV" vs "S.A. DE C.V."). A match must still be unique: when two options fit equally, none is chosen.
@@ -77,4 +80,18 @@ export function matchOptionByName<T extends Named>(options: T[], target: unknown
     if (found.length > 1) return found.every((option) => coreName(option.label) === coreName(found[0].label)) ? canonicalAmong(found) : null;
   }
   return null;
+}
+
+/** Resolve an OC against the caller's scoped catalog. A shared RFC cannot identify a client. */
+export function matchPurchaseOrderClient<T extends Named & { rfc?: string }>(
+  options: T[], name: string, rfc: string,
+): T | null {
+  const wanted = normalizeClientRfc(rfc);
+  if (!isValidRfcShape(wanted) || !requiresUniqueClientRfc(wanted)) return matchOptionByName(options, name);
+
+  const exactRfc = options.filter((option) => normalizeClientRfc(option.rfc) === wanted);
+  if (exactRfc.length === 1) return exactRfc[0];
+  if (exactRfc.length > 1) return matchOptionByName(exactRfc, name);
+
+  return matchOptionByName(options.filter((option) => !normalizeClientRfc(option.rfc)), name);
 }

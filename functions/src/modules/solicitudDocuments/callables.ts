@@ -3,6 +3,7 @@ import { onCall } from "firebase-functions/v2/https";
 import { assertAuthorized } from "../../utils/authGuard";
 import { getMyUser, requireAuth } from "../sharedCallables/helpers";
 import {
+  classifySolicitudOcForUploadCore,
   deactivateSolicitudDocumentCore,
   finalizeSolicitudDocumentUploadCore,
   initSolicitudDocumentUploadCore,
@@ -12,6 +13,15 @@ import {
   notifyClientFacturaDisponibleFromUploadId,
   TELEGRAM_BOT_TOKEN_FOR_CLIENT_NOTIFICATIONS,
 } from "../telegram/clientNotifications";
+
+export const classifySolicitudOcForUpload = onCall(
+  { cors: true, timeoutSeconds: 60, memory: "256MiB" },
+  async (request) => {
+    const caller = await getMyUser(requireAuth(request));
+    assertAuthorized(request.auth, caller, { allowedRoles: ["superadmin", "admin", "operador"], requiredModule: "solicitudes", requiredAction: "uploadDocs" });
+    return classifySolicitudOcForUploadCore(request);
+  }
+);
 
 export const initSolicitudDocumentUpload = onCall(
   { minInstances: 1, cors: true, timeoutSeconds: 60, memory: "256MiB" },

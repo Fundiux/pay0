@@ -1,3 +1,4 @@
+import { OC_IQ_REVIEW_MESSAGE, requiresOcIqReview } from "../solicitudDocuments/ocIqReview";
 import { withInheritedAuthority } from "../users/inheritedAuthority";
 import { authorizeDeferredIntent } from "../../utils/authorizeDeferredIntent";
 import { assertAuthorized } from "../../utils/authGuard";
@@ -451,6 +452,22 @@ async function revalidateIqCreateJobH4D82A4(
   const currentOrder = iqCreateCurrentOrderH4D82A4(solicitud);
   const currentIqFolio = iqCreateCurrentFolioH4D82A4(solicitud);
 
+  if (requiresOcIqReview(solicitud)) {
+    await db.runTransaction(async tx => {
+      const [source, queued] = await Promise.all([tx.get(solicitudRef), tx.get(job.ref)]);
+      if (!requiresOcIqReview(asRecord(source.data())) ||
+          queued.get("orderUploadId") !== job.orderUploadId ||
+          !["QUEUED", "FAILED_RETRYABLE"].includes(cleanUpper(queued.get("status")))) return;
+      tx.update(job.ref, {
+        status: "REVIEW_REQUIRED_OC",
+        nextRunAt: null,
+        lastError: OC_IQ_REVIEW_MESSAGE,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+    return null;
+  }
+
   const queuedAtMs = toMillis(
     (job as unknown as Record<string, unknown>).queuedAt,
   );
@@ -815,6 +832,10 @@ async function prepareSolicitudForIqQueue(input: {
     throw new HttpsError("already-exists", "La solicitud ya tiene folio del despacho.");
   }
 
+  if (requiresOcIqReview(solicitud)) {
+    throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
+  }
+
   const clientId = cleanText(solicitud.clienteId ?? solicitud.clientId);
   const companyId = cleanText(solicitud.companyId ?? solicitud.empresaId);
   const despachoId = cleanText(solicitud.despachoId ?? solicitud.firmId);
@@ -1044,9 +1065,10 @@ async function reserveQueuedJob(input: {
   const batchRef = db.collection("iqCreateBatches").doc(batchId);
 
   return db.runTransaction(async (tx: Transaction) => {
-    const [solicitudSnap, jobSnap] = await Promise.all([
+    const [solicitudSnap, jobSnap, uploadSnap] = await Promise.all([
       tx.get(solicitudRef),
       tx.get(jobRef),
+      tx.get(db.collection("uploads").doc(input.prepared.orderUploadId)),
     ]);
 
     if (!solicitudSnap.exists) {
@@ -1055,6 +1077,9 @@ async function reserveQueuedJob(input: {
 
     const solicitud = asRecord(solicitudSnap.data());
     if (solicitud.isDeleted || solicitud.deletedAt || ["ELIMINADA","ELIMINADO"].includes(cleanUpper(solicitud.status))) throw new HttpsError("failed-precondition", "Solicitud eliminada.");
+    if (requiresOcIqReview(solicitud) || !isActiveUpload(asRecord(uploadSnap.data()))) {
+      throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
+    }
     const existingIqId = cleanText(solicitud.iqId ?? solicitud.iqFolio);
     if (existingIqId) {
       return { jobId, batchId, reused: true };
@@ -1118,6 +1143,7 @@ async function reserveQueuedJob(input: {
     tx.set(solicitudRef, {
       iqCreationStatus: "QUEUED",
       iqCreateQueueStatus: "QUEUED",
+      iqCreateQueueLastError: FieldValue.delete(),
       iqCreateQueuedAt: now,
       iqCreateQueuedBy: input.prepared.requestedBy,
       iqCredentialProfileId: input.prepared.profileId,
@@ -1252,11 +1278,16 @@ export async function enqueueIqCreationForSolicitud(input: {
     const message = safeErrorMessage(error);
     const alreadyHasFolio = error instanceof HttpsError && error.code === "already-exists";
 
-    await db.collection("solicitudes").doc(input.solicitudId).set({
-      iqCreateQueueStatus: alreadyHasFolio ? "SKIPPED_ALREADY_HAS_FOLIO" : "NOT_ENQUEUED",
-      iqCreateQueueLastError: alreadyHasFolio ? null : message,
-      iqSyncUpdatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true }).catch(() => undefined);
+    const solicitudRef = db.collection("solicitudes").doc(input.solicitudId);
+    await db.runTransaction(async tx => {
+      const current = await tx.get(solicitudRef);
+      if (!current.exists || requiresOcIqReview(asRecord(current.data()))) return;
+      tx.set(solicitudRef, {
+        iqCreateQueueStatus: alreadyHasFolio ? "SKIPPED_ALREADY_HAS_FOLIO" : "NOT_ENQUEUED",
+        iqCreateQueueLastError: alreadyHasFolio ? null : message,
+        iqSyncUpdatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+    }).catch(() => undefined);
 
     if (alreadyHasFolio) {
       return {
@@ -1546,6 +1577,9 @@ async function markJobProcessing(job: IqCreateJob): Promise<number | null> {
     const source = await tx.get(db.collection("solicitudes").doc(job.solicitudId));
     if (!source.exists || source.get("isDeleted") || source.get("deletedAt") || ["ELIMINADA","ELIMINADO"].includes(cleanUpper(source.get("status")))) return null;
     if (!current.exists || !["QUEUED", "FAILED_RETRYABLE"].includes(cleanUpper(current.get("status")))) return null;
+    if (requiresOcIqReview(asRecord(source.data())) || current.get("orderUploadId") !== job.orderUploadId) return null;
+    const upload = asRecord((await tx.get(db.collection("uploads").doc(job.orderUploadId))).data());
+    if (!isActiveUpload(upload)) return null;
     const attemptCount = (Number(current.get("attemptCount")) || 0) + 1;
     tx.set(job.ref, {
       status: "PROCESSING", attemptCount,
@@ -2013,7 +2047,14 @@ async function processProfileJobs(profileId: string, initialJobs: IqCreateJob[],
         timeZone,
         items,
         lookupMaxPages: 20,
-        authorizeBeforePost: key => authorizeSolicitudJob(jobByKey.get(key)!.job),
+        authorizeBeforePost: async key => {
+          const { job } = jobByKey.get(key)!;
+          await authorizeSolicitudJob(job);
+          const [source, upload] = await db.getAll(db.doc(`solicitudes/${job.solicitudId}`), db.doc(`uploads/${job.orderUploadId}`));
+          if (requiresOcIqReview(asRecord(source.data())) || !isActiveUpload(asRecord(upload.data()))) {
+            throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
+          }
+        },
       });
 
       let linked = 0;

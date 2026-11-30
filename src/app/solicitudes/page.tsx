@@ -18,6 +18,7 @@ import { applyPagoToSolicitud, createPagoApplicationIdempotencyKey } from "@/ser
 import { addSolicitudNota, cancelSolicitud, changeSolicitudStatus, listSolicitudes, type SolicitudPageCursor } from "@/services/solicitudes";
 import { cancelFacturamaProductionInvoice, confirmRepCancellation, getRepCancellationImpact, refreshFacturamaProductionCancellationStatus } from "@/services/facturama";
 import { buildSustitucionSnapshot, buildSustitucionChain, buildSustitucionIndex } from "@/lib/solicitudSustitucion";
+import { requiresOcIqReview } from "../../../functions/src/modules/solicitudDocuments/ocIqReview";
 import { normalizeSolicitudStatus } from "@/lib/solicitudStatus";
 import { canAutomaticallyRefreshCancellation } from "@/lib/solicitudCancellationFollowup";
 import { formatDateOnly, formatDateTime24 } from "@/lib/dateTime";
@@ -159,7 +160,8 @@ const SolicitudRow = React.memo(({
   const sustitucionCompleta = statusUpper === "EN_SUSTITUCION" && (!!targetFolio || !!targetId) && !!uuidSustituto;
   const isIqCancellationPending = ["REQUESTED", "OUTCOME_UNKNOWN"].includes(String(s?.iqCancellationStatus || "").trim().toUpperCase());
   const isCancellationReview = s?.facturamaCancellationReviewRequired === true || String(s?.iqCancellationStatus || "").trim().toUpperCase() === "CONFIRMED_REVIEW_REQUIRED";
-  const displayStatus = isCancellationReview ? `CANCELADA ${s?.facturamaCancellationReviewRequired === true ? "SAT" : "IQ"}: REVISAR ABONOS` : isIqCancellationPending ? "PENDIENTE CANCELACIÓN" : (sustitucionCompleta ? "SUSTITUIDA" : s.status);
+  const ocInReview = requiresOcIqReview(s) && !isCancelled && !["ELIMINADA", "ELIMINADO"].includes(statusUpper);
+  const displayStatus = isCancellationReview ? `CANCELADA ${s?.facturamaCancellationReviewRequired === true ? "SAT" : "IQ"}: REVISAR ABONOS` : isIqCancellationPending ? "PENDIENTE CANCELACIÓN" : (ocInReview ? "REVISIÓN" : sustitucionCompleta ? "SUSTITUIDA" : s.status);
   const canApplyFromPagos = canApplyPagoFromPagos(s);
 
   const sustitucionTrace = buildSustitucionSnapshot(s, allSolicitudes || [], sustitucionIndex);
@@ -278,6 +280,7 @@ const SolicitudRow = React.memo(({
                     ? "bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/20"
                     : isCancellationReview ? "bg-amber-500/10 text-amber-400 border-amber-500/20"
                     : isIqCancellationPending ? "bg-amber-500/10 text-amber-400 border-amber-500/20 animate-pulse"
+                    : displayStatus === "REVISIÓN" ? "bg-red-500/10 text-red-300 border-red-500/30"
                     : (statusColors[s.status] || "bg-white/5")
                 }`}
               >
@@ -290,6 +293,28 @@ const SolicitudRow = React.memo(({
                 </span>
               )}
             </div>
+
+            {displayStatus === "REVISIÓN" && canUploadDocs && (
+              <button type="button" onClick={() => onDocs(s)} className="text-[10px] text-red-300 underline">
+                Reemplazar Excel
+              </button>
+            )}
+            {s?.ocSatClassification && (
+              <details className="text-[10px] text-slate-300">
+                <summary className={s.ocSatClassification.status === "REVIEW_REQUIRED" ? "cursor-pointer text-amber-300" : "cursor-pointer"}>
+                  {s.ocSatClassification.status === "REVIEW_REQUIRED" ? "Claves SAT por revisar" : "Claves SAT de la orden"}
+                </summary>
+                {s.ocSatClassification.lines?.length ? (
+                  <ul className="mt-1 space-y-1 pl-3">
+                    {s.ocSatClassification.lines.map((line: { line: number; productCode?: string; unitCode?: string; concept?: string }) => (
+                      <li key={line.line}>
+                        Partida {line.line} · {line.productCode ? [line.productCode, line.unitCode, line.concept].filter(Boolean).join(" · ") : "Revisar"}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="pl-3">Revisa el catálogo autorizado de la empresa emisora.</p>}
+              </details>
+            )}
 
             {cancellationError && (
               <p role="status" className="max-w-[220px] whitespace-normal text-[10px] text-amber-300">
@@ -414,7 +439,7 @@ const SolicitudRow = React.memo(({
                 {cancelSatMotivo === "01" && String(s?.facturamaEnvironment || "").toUpperCase() === "PRODUCTION" && (
                   <label className="min-w-[300px] flex-1 cursor-pointer rounded-xl border border-violet-400/30 bg-violet-500/10 px-4 py-2 text-[12px] text-violet-100 hover:bg-violet-500/20">
                     + Nueva sustitucion: cargar OC corregida
-                    <input type="file" accept=".xlsx,.csv" className="hidden" onChange={(event) => {
+                    <input type="file" accept=".xlsx" className="hidden" onChange={(event) => {
                       const file = event.target.files?.[0];
                       if (file) onStartReplacement(s, file, cancelSatDetalle);
                       event.currentTarget.value = "";
@@ -672,7 +697,7 @@ export default function SolicitudesPage() {
 
     function isMassiveSolicitudFile(file: File) {
       const name = file.name.toLowerCase();
-      return name.endsWith(".xlsx") || name.endsWith(".csv") || name.endsWith(".xml");
+      return name.endsWith(".xlsx") || name.endsWith(".xml");
     }
 
     function handleWindowDragOver(event: DragEvent) {
@@ -700,7 +725,7 @@ export default function SolicitudesPage() {
       const sourceFiles = files.filter(isMassiveSolicitudFile);
 
       if (sourceFiles.length === 0) {
-        alert("Solo se permiten Ordenes de Compra Excel .xlsx, .csv o Facturas XML.");
+        alert("Solo se permiten Ordenes de Compra Excel .xlsx o Facturas XML.");
         return;
       }
 
@@ -1522,11 +1547,11 @@ export default function SolicitudesPage() {
         const files = Array.from(e.dataTransfer.files || []);
         const sourceFiles = files.filter((file) => {
           const name = file.name.toLowerCase();
-          return name.endsWith(".xlsx") || name.endsWith(".csv") || name.endsWith(".xml");
+          return name.endsWith(".xlsx") || name.endsWith(".xml");
         });
 
         if (sourceFiles.length === 0) {
-          alert("Solo se permiten Ordenes de Compra Excel .xlsx, .csv o Facturas XML.");
+          alert("Solo se permiten Ordenes de Compra Excel .xlsx o Facturas XML.");
           return;
         }
 
