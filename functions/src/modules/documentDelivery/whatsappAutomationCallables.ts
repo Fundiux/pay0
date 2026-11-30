@@ -3,7 +3,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { logActivity } from "../../utils/logActivity";
 import { findDocumentSenderBinding } from "./whatsappRoutes";
 import { isWithinHugoHours, RECEIPT_BLOCKED_OWNER_IDS } from "./whatsappDeliveryDomain";
-import { sendGateBlock, USER_SEND_FIELD, WAITING_USER_STATUS } from "./whatsappUserSendGate";
+import { SELECTABLE_SEND_TYPES, sendGateBlock, USER_RULES_FIELD, USER_SEND_FIELD, userSendRules, WAITING_USER_STATUS } from "./whatsappUserSendGate";
 import { INTERNAL_GROUPS } from "./internalGroupOwner";
 import { INTERNAL_NOTICES_FIELD, internalNoticesEnabled } from "./whatsappInternalNoticePause";
 
@@ -249,13 +249,43 @@ export async function readWhatsAppAutomationState(rootId: string) {
   };
 }
 
-const waitingJobs = (rootId: string) => db.collection("documentDeliveryJobs").where("rootId", "==", rootId).where("status", "==", WAITING_USER_STATUS).limit(500).get();
+const WAITING_PAGE = 500;
+const WAITING_MAX_PAGES = 20;
+const MAX_RELEASE_PER_CHANGE = 500;
+const MAX_SELECTED_CLIENTS = 2000;
+
+/** Every waiting job, page by page: what stays blocked by a user's rules must never hide the ones behind it. */
+async function waitingJobs(rootId: string) {
+  const query = db.collection("documentDeliveryJobs").where("rootId", "==", rootId).where("status", "==", WAITING_USER_STATUS)
+    .orderBy(admin.firestore.FieldPath.documentId()).limit(WAITING_PAGE);
+  const docs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  let page = await query.get();
+  for (let pages = 1; ; pages += 1) {
+    docs.push(...page.docs);
+    if (page.size < WAITING_PAGE || pages >= WAITING_MAX_PAGES) return { docs };
+    page = await query.startAfter(page.docs[page.size - 1]).get();
+  }
+}
+
+/** The clients this user owns, shown by name and PAY0 client number. */
+async function listUserClients(rootId: string, userId: string) {
+  const snap = await db.collection("clients").where("rootId", "==", rootId).select("adminId", "createdBy", "name", "nombre", "razonSocial", "clientNumber", "mergedInto", "isDeleted", "active").get();
+  return snap.docs
+    .filter((doc) => cleanText(doc.get("adminId") || doc.get("createdBy")) === userId && !doc.get("mergedInto") && doc.get("isDeleted") !== true && doc.get("active") !== false)
+    .map((doc) => ({
+      clientId: doc.id,
+      name: cleanText(doc.get("name") || doc.get("nombre") || doc.get("razonSocial")) || "Cliente sin nombre",
+      number: cleanText(doc.get("clientNumber")),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, "es"));
+}
 
 /** Puts back in Hugo's queue what was waiting and may be sent now. The claim gate checks every one again before sending. */
 async function releaseWaitingJobs(rootId: string): Promise<number> {
   const [jobs, config] = await Promise.all([waitingJobs(rootId), db.collection("whatsappAutomationConfigs").doc(rootId).get()]);
   let released = 0;
   for (const job of jobs.docs) {
+    if (released >= MAX_RELEASE_PER_CHANGE) break;
     const block = await sendGateBlock(db, (ref) => ref.get(), config.data(), {
       sourceType: job.get("sourceType"), sourceId: job.get("sourceId"), clienteId: job.get("clienteId"), internalTeam: job.get("internalTeam"),
     });
@@ -292,6 +322,7 @@ async function listUserSendSwitches(rootId: string) {
       receiptsAlwaysBlocked: RECEIPT_BLOCKED_OWNER_IDS.has(userId),
       hasInternalGroup: withInternalGroup.has(userId),
       internalNoticesEnabled: internalNoticesEnabled(config.data(), userId),
+      rules: userSendRules(config.data(), userId),
       waiting: waiting.docs.filter((job) => (job.get("waitingUserIds") || []).includes(userId)).length,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "es"));
@@ -303,8 +334,11 @@ export const setWhatsAppUserSendEnabled = onCall({ cors: true, timeoutSeconds: 3
   const userId = cleanText(request.data?.userId);
   const enabled = request.data?.enabled;
   const notices = request.data?.internalNoticesEnabled;
-  // One change per call: the user's send switch, or the notices to the user's internal group.
-  if (!userId || (typeof enabled === "boolean") === (typeof notices === "boolean")) throw new HttpsError("invalid-argument", "Usuario y un solo cambio requeridos.");
+  const rules = request.data?.rules;
+  // One change per call: the user's send switch, what the user sends, or the notices to the user's internal group.
+  if (!userId || [typeof enabled === "boolean", typeof notices === "boolean", rules !== undefined].filter(Boolean).length !== 1) {
+    throw new HttpsError("invalid-argument", "Usuario y un solo cambio requeridos.");
+  }
   const target = (await listUserSendSwitches(auth.rootId)).find((user) => user.userId === userId);
   if (!target) throw new HttpsError("not-found", "Usuario no disponible.");
   if (typeof notices === "boolean") {
@@ -318,6 +352,31 @@ export const setWhatsAppUserSendEnabled = onCall({ cors: true, timeoutSeconds: 3
       extra: { internalNoticesEnabled: notices },
     }).catch(() => undefined);
     return { ok: true, released: 0, users: await listUserSendSwitches(auth.rootId) };
+  }
+  if (rules !== undefined) {
+    const isList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
+    const { types, clients } = asRecord(rules);
+    if (types !== "ALL" && !(isList(types) && types.every((key) => Object.prototype.hasOwnProperty.call(SELECTABLE_SEND_TYPES, key)))) {
+      throw new HttpsError("invalid-argument", "Tipos de documento no válidos.");
+    }
+    if (clients !== "ALL" && !(isList(clients) && clients.length <= MAX_SELECTED_CLIENTS)) throw new HttpsError("invalid-argument", "Selección de clientes no válida.");
+    if (clients !== "ALL") {
+      const own = new Set((await listUserClients(auth.rootId, userId)).map((client) => client.clientId));
+      if (!(clients as string[]).every((clientId) => own.has(clientId))) throw new HttpsError("invalid-argument", "La selección incluye un cliente que no es de este usuario.");
+    }
+    const saved = { types: types === "ALL" ? "ALL" : [...new Set(types as string[])], clients: clients === "ALL" ? "ALL" : [...new Set(clients as string[])] };
+    // mergeFields replaces this user's rules as a whole and leaves everything else.
+    await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
+      { rootId: auth.rootId, [USER_RULES_FIELD]: { [userId]: saved } }, { mergeFields: ["rootId", new admin.firestore.FieldPath(USER_RULES_FIELD, userId)] });
+    const releasedByRules = await releaseWaitingJobs(auth.rootId);
+    await logActivity({
+      event: "WHATSAPP_ENVIO_USUARIO_CONFIGURADO",
+      rootId: auth.rootId, adminId: auth.rootId, actorUid: auth.uid, actorName: actorName(auth), actorUsername: actorName(auth), actorRole: auth.role,
+      referenceId: userId, referenceType: "whatsapp_automation", entityId: userId, entityType: "whatsapp_automation",
+      description: `Envio por WhatsApp configurado para ${target.name}.`,
+      extra: { types: saved.types, clientCount: saved.clients === "ALL" ? "ALL" : saved.clients.length, released: releasedByRules },
+    }).catch(() => undefined);
+    return { ok: true, released: releasedByRules, users: await listUserSendSwitches(auth.rootId) };
   }
   // Nested merge: only this user's switch changes.
   await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
@@ -342,6 +401,9 @@ export const getWhatsAppAutomationConfig = onCall(
   async (request) => {
     const auth = await getAuthContext(request);
     assertSuperAdmin(auth);
+
+    const clientsOfUserId = cleanText(request.data?.clientsOfUserId);
+    if (clientsOfUserId) return { ok: true, clients: await listUserClients(auth.rootId, clientsOfUserId) };
 
     const data =
       await readWhatsAppAutomationState(auth.rootId);

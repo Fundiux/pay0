@@ -94,7 +94,11 @@ export async function setWhatsAppAutomationEnabled(
   };
 }
 
-export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean; waiting: number; hasInternalGroup?: boolean; internalNoticesEnabled?: boolean };
+export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean; waiting: number; hasInternalGroup?: boolean; internalNoticesEnabled?: boolean; rules?: WhatsAppUserSendRules };
+
+export type WhatsAppSendType = "FACTURA" | "COMPROBANTE" | "COTIZACION" | "CONSTANCIA_LINK";
+export type WhatsAppUserSendRules = { types: "ALL" | WhatsAppSendType[]; clients: "ALL" | string[] };
+export type WhatsAppUserClient = { clientId: string; name: string; number: string };
 
 export async function listWhatsAppUserSendSwitches(): Promise<WhatsAppUserSendSwitch[]> {
   const result = await httpsCallable<Record<string, never>, { userSend?: WhatsAppUserSendSwitch[] }>(functions, "getWhatsAppAutomationConfig")({});
@@ -109,4 +113,14 @@ export async function setWhatsAppUserSendEnabled(userId: string, enabled: boolea
 export async function setWhatsAppInternalNoticesEnabled(userId: string, internalNoticesEnabled: boolean): Promise<WhatsAppUserSendSwitch[]> {
   const result = await httpsCallable<{ userId: string; internalNoticesEnabled: boolean }, { users: WhatsAppUserSendSwitch[] }>(functions, "setWhatsAppUserSendEnabled")({ userId, internalNoticesEnabled });
   return result.data.users;
+}
+
+export async function listWhatsAppUserClients(userId: string): Promise<WhatsAppUserClient[]> {
+  const result = await httpsCallable<{ clientsOfUserId: string }, { clients?: WhatsAppUserClient[] }>(functions, "getWhatsAppAutomationConfig")({ clientsOfUserId: userId });
+  return result.data?.clients || [];
+}
+
+export async function setWhatsAppUserSendRules(userId: string, rules: WhatsAppUserSendRules): Promise<{ users: WhatsAppUserSendSwitch[]; released: number }> {
+  const result = await httpsCallable<{ userId: string; rules: WhatsAppUserSendRules }, { users: WhatsAppUserSendSwitch[]; released: number }>(functions, "setWhatsAppUserSendEnabled")({ userId, rules });
+  return { users: result.data.users, released: result.data.released };
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { UserSendRulesEditor } from "./UserSendRulesEditor";
 import { listWhatsAppUserSendSwitches, setWhatsAppInternalNoticesEnabled, setWhatsAppUserSendEnabled, type WhatsAppUserSendSwitch } from "@/services/whatsappAutomation";
 
 /** Superadmin only: the server rejects everyone else, and the section stays hidden for them. */
@@ -8,6 +9,7 @@ export function UserSendSwitches() {
   const [users, setUsers] = useState<WhatsAppUserSendSwitch[] | null>(null);
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
+  const [configuring, setConfiguring] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -19,7 +21,7 @@ export function UserSendSwitches() {
 
   async function toggle(user: WhatsAppUserSendSwitch) {
     const next = !user.enabled;
-    const pending = user.waiting > 0 ? ` Se enviarán ${user.waiting} documento(s) en espera.` : "";
+    const pending = user.waiting > 0 ? ` Tiene ${user.waiting} documento(s) en espera; se enviarán los que su configuración permita.` : "";
     if (next && !window.confirm(`¿Activar el envío por WhatsApp de ${user.name}?${pending} Sus documentos podrán llegar a sus clientes.`)) return;
     setSaving(user.userId);
     setError("");
@@ -49,12 +51,12 @@ export function UserSendSwitches() {
     <section className="rounded-xl border border-white/10 bg-white/5 p-4">
       <h2 className="text-lg font-semibold">Envío por usuario</h2>
       <p className="mt-1 text-sm text-slate-400">
-        Un envío sale solo si el interruptor general y el del usuario están activados. Los documentos de un usuario bloqueado quedan en espera y salen al activarlo; las respuestas en grupos no se guardan.
+        Un envío sale solo si el interruptor general y el del usuario están activados. Lo que un usuario no tiene permitido (usuario bloqueado, tipo de documento o cliente sin elegir) queda en espera y sale al permitirlo; las respuestas en grupos no se guardan y siguen solo el interruptor del usuario.
       </p>
       {error ? <p className="mt-2 text-sm text-rose-300">{error}</p> : null}
       <ul className="mt-3 divide-y divide-white/10">
         {(users || []).map((user) => (
-          <li key={user.userId} className="flex items-center justify-between gap-3 py-2">
+          <li key={user.userId} className="flex flex-wrap items-center justify-between gap-3 py-2">
             <div>
               <div className="font-medium">{user.name}</div>
               <div className="text-xs text-slate-400">
@@ -65,6 +67,13 @@ export function UserSendSwitches() {
               </div>
             </div>
             <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfiguring(configuring === user.userId ? "" : user.userId)}
+              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-sm text-slate-200"
+            >
+              {configuring === user.userId ? "Cerrar" : "Configurar"}
+            </button>
             {user.hasInternalGroup ? (
               <button
                 type="button"
@@ -84,6 +93,7 @@ export function UserSendSwitches() {
               {saving === user.userId ? "Guardando..." : user.enabled ? "Bloquear" : "Activar"}
             </button>
             </div>
+            {configuring === user.userId ? <UserSendRulesEditor user={user} onSaved={setUsers} /> : null}
           </li>
         ))}
       </ul>

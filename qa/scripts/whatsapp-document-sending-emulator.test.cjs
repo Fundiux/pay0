@@ -19,7 +19,7 @@ const policy = require(lib + 'whatsappConnectorPolicy.js');
 const { queueAutomaticClientDelivery } = require(lib + 'whatsappAutomaticDelivery.js');
 const { processWhatsAppInvoiceAutomation } = require(lib + 'whatsappAutomationTrigger.js');
 const { releaseWhatsAppJobDeliveriesCore, resolveWhatsAppUncertainDelivery } = require(lib + 'whatsappReleaseCallables.js');
-const { setWhatsAppAutomationEnabled, setWhatsAppUserSendEnabled } = require(lib + 'whatsappAutomationCallables.js');
+const { getWhatsAppAutomationConfig, setWhatsAppAutomationEnabled, setWhatsAppUserSendEnabled } = require(lib + 'whatsappAutomationCallables.js');
 const { mexicoDayStartMs } = require(lib + 'whatsappDeliveryDomain.js');
 const { createWorkerKey, createAuthorityTransport } = require('../../tools/whatsapp-qr-connector/connectorAuthority.cjs');
 const { runEnrolledConnector } = require('../../tools/whatsapp-qr-connector/enrolledConnector.cjs');
@@ -377,6 +377,55 @@ async function queueQuotation() {
     await config.set({ userSendEnabled: { [betell]: true } }, { merge: true });
     await db.doc(`clientDispersions/${run}-betell-on`).set({ rootId, clientId, adminId: betell });
     assert.equal(await queueAutomaticClientDelivery({ rootId, sourceType: 'DISPERSION_COMPROBANTE', sourceId: `${run}-betell-on`, clienteId: clientId, caption: 'c', notes: 'test' }), 'OWNER_RECEIPT_BLOCKED');
+  });
+
+  await test('document-types-and-clients-limit-what-a-user-sends', async () => {
+    const config = db.doc(`whatsappAutomationConfigs/${rootId}`);
+    await config.set({ userSendEnabled: { [ownerUid]: true } }, { merge: true });
+    await db.doc(`whatsappAgentChats/${hugo.binding.id}__${encodeURIComponent(group)}`).set({ rootId, bindingId: hugo.binding.id, chatId: group, name: 'Cliente Norte - Documentos', isGroup: true, active: true });
+    const call = data => setWhatsAppUserSendEnabled.run({ auth: { uid: ownerUid }, data: { userId: ownerUid, ...data } });
+    const statusOf = async suffix => (await db.collection('documentDeliveryJobs').where('sourceId', '==', `${run}-rules-${suffix}`).get()).docs[0].get('status');
+    const link = suffix => queueAutomaticClientDelivery({ rootId, sourceType: 'CONSTANCIA_FIRMA_LINK', sourceId: `${run}-rules-${suffix}`, clienteId: clientId, caption: 'Firma.', textBody: 'Hola.', linkToken: 'x'.repeat(30), notes: 'test' });
+    // Nothing saved: everything is allowed.
+    const first = (await config.get()).get('userSendRules');
+    assert.equal(first, undefined);
+    assert.equal(await link('sin-reglas'), 'RELEASED');
+    // Type not picked: held, and released once picked.
+    await call({ rules: { types: ['FACTURA'], clients: 'ALL' } });
+    assert.equal(await link('tipo'), 'WAITING_USER');
+    const allowed = await call({ rules: { types: ['FACTURA', 'CONSTANCIA_LINK'], clients: 'ALL' } });
+    assert.ok(allowed.released >= 1);
+    assert.equal(await statusOf('tipo'), 'READY_FOR_SEND');
+    // Narrowed while queued: Hugo does not take it, it goes to waiting.
+    await call({ rules: { types: ['FACTURA'], clients: 'ALL' } });
+    for (let index = 0; index < 40; index += 1) {
+      const claim = (await hugo.transport.operate('CLAIM_DELIVERY', {})).delivery;
+      if (!claim) break;
+      assert.notEqual(claim.kind, 'TEXT');
+    }
+    assert.equal(await statusOf('tipo'), 'WAITING_USER');
+    // Client not picked: held even with every type; picking it releases.
+    await call({ rules: { types: 'ALL', clients: [] } });
+    assert.equal(await link('cliente'), 'WAITING_USER');
+    assert.equal(await statusOf('tipo'), 'WAITING_USER');
+    const listed = (await getWhatsAppAutomationConfig.run({ auth: { uid: ownerUid }, data: { clientsOfUserId: ownerUid } })).clients;
+    assert.ok(listed.some(row => row.clientId === clientId && row.name), 'the client is listed by name');
+    await call({ rules: { types: 'ALL', clients: [clientId] } });
+    assert.equal(await statusOf('cliente'), 'READY_FOR_SEND');
+    assert.equal(await statusOf('tipo'), 'READY_FOR_SEND');
+    // The master switch of the user stays on top of any rules.
+    await config.set({ userSendEnabled: { [ownerUid]: false } }, { merge: true });
+    assert.equal(await link('apagado'), 'WAITING_USER');
+    // Turning the user on keeps what was saved; saving replaces the user's rules as a whole.
+    const on = await call({ enabled: true });
+    assert.deepEqual(on.users.find(user => user.userId === ownerUid).rules, { types: 'ALL', clients: [clientId] });
+    assert.deepEqual((await config.get()).get('userSendRules')[ownerUid], { types: 'ALL', clients: [clientId] });
+    // Invalid input and non superadmins are refused.
+    for (const rules of [{ types: ['OTRO'], clients: 'ALL' }, { types: 'ALL', clients: ['no-es-suyo'] }, { types: 'ALL' }, null]) await assert.rejects(() => call({ rules }));
+    await assert.rejects(() => call({ rules: { types: 'ALL', clients: 'ALL' }, enabled: true }));
+    await assert.rejects(() => setWhatsAppUserSendEnabled.run({ auth: { uid: 'nobody' }, data: { userId: ownerUid, rules: { types: 'ALL', clients: 'ALL' } } }));
+    await call({ rules: { types: 'ALL', clients: 'ALL' } });
+    assert.equal(await statusOf('apagado'), 'READY_FOR_SEND');
   });
 
   await test('receipt-certificate-only-after-signature', async () => {
