@@ -872,6 +872,30 @@
     {
       "commit": "972dc149",
       "capability": "Comprobantes de dispersion de BETELL nunca se envian por WhatsApp; EBASOR sigue"
+    },
+    {
+      "commit": "01c2c09d",
+      "capability": "Interruptor de envio WhatsApp por usuario, apagado por defecto; documentos en espera hasta activar"
+    },
+    {
+      "commit": "9da81876",
+      "capability": "Beneficiarios IQ repetidos con el mismo nombre y asociado se vinculan al mas reciente"
+    },
+    {
+      "commit": "133f4912",
+      "capability": "Clientes traidos de IQ reciben numero y creador del grupo IQ"
+    },
+    {
+      "commit": "96fe0ee8",
+      "capability": "Usuario IQ EJCT cuenta como RR de BETELL"
+    },
+    {
+      "commit": "2ee07b71",
+      "capability": "Cola de descarga de facturas IQ se lee completa, primero lo mas antiguo"
+    },
+    {
+      "commit": "bb275781",
+      "capability": "Aplicacion IQ bloqueada queda en revision sin detener el mes del historico"
     }
   ],
   "requiredText": [
