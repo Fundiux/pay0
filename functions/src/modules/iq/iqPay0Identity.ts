@@ -13,9 +13,18 @@ const IDENTITIES: readonly IqPay0Identity[] = Object.freeze([
   Object.freeze({ iqUsername: "ELIUT", canonicalIqGroupId: "iq-group-pay0", canonicalIqProfileId: "bEGPMuplqNHMZ3lvYkeb", pay0UserId: "Ab4z0RttIqXbZFT0NuWsDjBkt6J2", pay0UserLabel: "EBASOR" }),
 ]);
 
+/**
+ * Other IQ login names of an identity, valid only inside its IQ group. The main RR account logs in to IQ as EJCT
+ * (owner decision 2026-11-30: what is seen with EJCT belongs to BETELL, like RR).
+ */
+const LOGIN_ALIASES: Readonly<Record<string, Readonly<Record<string, IqPay0Identity["iqUsername"]>>>> = Object.freeze({
+  "iq-group-rr": Object.freeze({ EJCT: "RR" }),
+});
+
 export function resolveIqPay0Identity(input: { iqUsername?: unknown; canonicalIqGroupId?: unknown; canonicalIqProfileId?: unknown }): IqPay0Identity | null {
-  const username = text(input.iqUsername).toUpperCase();
   const groupId = text(input.canonicalIqGroupId);
+  const login = text(input.iqUsername).toUpperCase();
+  const username: string = LOGIN_ALIASES[groupId]?.[login] || login;
   const profileId = text(input.canonicalIqProfileId);
   const candidates = IDENTITIES.filter(identity =>
     (!username || identity.iqUsername === username) &&
