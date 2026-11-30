@@ -13,6 +13,7 @@ import {
   decideReport,
   deliverySource,
   DELIVERY_LEASE_MS,
+  isDispersionReceiptBlocked,
   isWithinHugoHours,
   normalizeDeliverySourceType,
   type ReportOutcome,
@@ -119,6 +120,16 @@ export class WhatsAppDocumentSender {
         ? tx.get(this.db.doc(`signatureRequests/${token}`)) : Promise.resolve(null);
     }));
 
+    // Last gate for every path (automatic, manual, release, retry): a blocked user's dispersion receipt is never handed to the connector.
+    const blockedReceipts: boolean[] = await Promise.all(jobs.map(async (job: any) => {
+      if (job.get("sourceType") !== "DISPERSION_COMPROBANTE") return false;
+      const dispersionId = clean(job.get("sourceId"), 200);
+      const dispersion = /^[^/]+$/.test(dispersionId) ? (await tx.get(this.db.doc(`clientDispersions/${dispersionId}`))).data() : undefined;
+      const clientId = clean(dispersion?.clientId || dispersion?.clienteId, 200);
+      const client = /^[^/]+$/.test(clientId) ? (await tx.get(this.db.doc(`clients/${clientId}`))).data() : undefined;
+      return isDispersionReceiptBlocked(dispersion, client);
+    }));
+
     // ---- all reads are done; decide and write ----
     let claimed: ClaimedDelivery | null = null;
     jobs.forEach((jobDoc: any, jobIndex: number) => {
@@ -139,9 +150,9 @@ export class WhatsAppDocumentSender {
           continue;
         }
         if (claimed || (decision !== "CLAIM" && decision !== "RECLAIM_EXPIRED")) continue;
-        const invalid = this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
+        const invalid = blockedReceipts[jobIndex] ? "OWNER_RECEIPT_BLOCKED" : this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
         if (invalid) {
-          const omit = invalid === "LINK_NOT_PENDING";
+          const omit = invalid === "LINK_NOT_PENDING" || invalid === "OWNER_RECEIPT_BLOCKED";
           tx.update(deliveryDoc.ref, omit
             ? { status: "OMITTED", omitReason: invalid, omittedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }
             : { status: "ERROR", lastError: invalid, errorAt: FieldValue.serverTimestamp(), lease: null, updatedAt: FieldValue.serverTimestamp() });
@@ -182,7 +193,7 @@ export class WhatsAppDocumentSender {
         };
       }
       if (changed) {
-        tx.update(jobDoc.ref, { status: aggregateJobStatus([...statuses.values()], clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
+        tx.update(jobDoc.ref, { status: aggregateJobStatus([...statuses.values()], blockedReceipts[jobIndex] ? "OMITTED" : clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
       }
     });
     return claimed ? { delivery: claimed } : { delivery: null, reason: "NOTHING_TO_SEND" };

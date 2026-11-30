@@ -12,6 +12,7 @@ import {
   deliverySource,
   isBacklogRecoveredSolicitud,
   isBacklogRecoveredDispersion,
+  isDispersionReceiptBlocked,
   mexicoDayStartMs,
   sameDayCatchUpSourceType,
   sameUploadVersion,
@@ -133,6 +134,9 @@ async function buildPackage(sourceType: DeliverySourceType, upload: UploadRow): 
     if (dispersion.fundingSource?.holderType === "USER") return null;
     // A recovered dispersion dated up to 2026-11-23 keeps its receipt, but the client is not notified about it.
     if (isBacklogRecoveredDispersion(dispersion)) return null;
+    const ownerClientId = cleanText(dispersion.clientId ?? dispersion.clienteId);
+    const ownerClient = ownerClientId ? (await db.doc(`clients/${ownerClientId}`).get()).data() : undefined;
+    if (isDispersionReceiptBlocked(dispersion, ownerClient)) return null;
     return { sourceId: dispersionId, clienteId: cleanText(dispersion.clientId ?? dispersion.clienteId ?? upload.clienteId ?? upload.clientId),
       clienteNombre: cleanText(dispersion.clienteNombre ?? dispersion.clientName) || null, rows: [upload],
       counterpartyName: cleanText(dispersion.beneficiaryNombre ?? dispersion.beneficiarioNombre) || null,

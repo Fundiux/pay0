@@ -302,6 +302,34 @@ async function queueQuotation() {
     }
   });
 
+  await test('betell-receipts-are-never-queued-and-ebasor-ones-still-are', async () => {
+    const betell = 'lcOz4nO5DTbksM3Lbz3hJcCpCdu1', betellClient = `${run}-betell-client`;
+    await db.doc(`clients/${betellClient}`).set({ rootId, adminId: betell, createdBy: betell });
+    // Blocked by the dispersion's owner, or only by the client's owner; another user's receipt is still queued.
+    for (const [suffix, extra, expected] of [['by-dispersion', { clientId, adminId: betell }, 0], ['by-client', { clientId: betellClient }, 0], ['other-owner', { clientId, adminId: ownerUid }, 1]]) {
+      const dispersionId = `${run}-disp-owner-${suffix}`;
+      await db.doc(`clientDispersions/${dispersionId}`).set({ rootId, beneficiaryNombre: 'Proveedor Dos', amount: 90, ...extra });
+      const row = await put(`${run}-disp-owner-up-${suffix}`, { rootId, clienteId: extra.clientId, clientId: extra.clientId, entityType: 'clientDispersions', entityId: dispersionId, dispersionId,
+        documentType: 'COMPROBANTE_DISPERSION', status: 'READY', active: true, contentType: 'application/pdf', storagePath: `roots/${rootId}/dispersiones/${dispersionId}/x.pdf`, sha256: 'd'.repeat(64), version: 1 });
+      await fire(`${run}-disp-owner-up-${suffix}`, row);
+      assert.equal((await jobsFor(dispersionId)).length, expected, suffix);
+    }
+    // Last gate: a receipt already waiting in the queue is never handed to Hugo once it belongs to Betell, and it leaves the queue.
+    const waitingId = `${run}-disp-owner-other-owner`;
+    await db.doc(`clientDispersions/${waitingId}`).update({ adminId: betell });
+    const jobId = `${run}-job-betell-waiting`;
+    await db.doc(`documentDeliveryJobs/${jobId}`).set({ rootId, channel: 'WHATSAPP', sourceType: 'DISPERSION_COMPROBANTE', sourceId: waitingId, status: 'READY_FOR_SEND',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(), documents: [{ storagePath: `roots/${rootId}/dispersiones/${waitingId}/x.pdf`, fileName: 'comprobante.pdf' }] });
+    await db.doc(`documentDeliveryJobs/${jobId}/deliveries/d1`).set({ rootId, status: 'PENDING_SEND', chatId: group, chatName: 'Cliente Norte - Documentos' });
+    for (let index = 0; index < 30; index += 1) {
+      const claim = (await hugo.transport.operate('CLAIM_DELIVERY', {})).delivery;
+      if (!claim) break;
+      assert.notEqual(claim.jobId, jobId, 'a blocked receipt is never claimed');
+    }
+    assert.deepEqual((await deliveriesOf(jobId)).map(delivery => [delivery.status, delivery.omitReason]), [['OMITTED', 'OWNER_RECEIPT_BLOCKED']]);
+    assert.equal((await job(jobId)).status, 'OMITTED');
+  });
+
   await test('receipt-certificate-only-after-signature', async () => {
     const unsigned = await seedUpload('CONSTANCIA_RECEPCION_SATISFACCION');
     await fire(unsigned.uploadId, unsigned.row);
