@@ -171,7 +171,7 @@ async function queuePackage(sourceType: DeliverySourceType, rootId: string, pkg:
 }
 
 const CATCHUP_SCAN_LIMIT = 500;
-const CATCHUP_QUEUED = ["RELEASED", "WAITING_DESTINATION", "NOT_RELEASED"];
+const CATCHUP_QUEUED = ["RELEASED", "WAITING_USER", "WAITING_DESTINATION", "NOT_RELEASED"];
 const CATCHUP_ALREADY = ["ALREADY_SENT", "ALREADY_IN_PROGRESS", "ALREADY_EXISTS"];
 
 export type WhatsAppCatchUpSummary = { queued: number; already: number; skipped: number; truncated: boolean };

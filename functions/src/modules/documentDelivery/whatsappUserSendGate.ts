@@ -1,15 +1,24 @@
 // Per-user send switch (owner decision 2026-11-30). Every user starts OFF: nothing of theirs goes to a client by WhatsApp until a
-// superadmin turns the user ON. Applied when queueing and again when Hugo claims. BETELL's receipt block stays on top of it.
+// superadmin turns the user ON. Their documents WAIT (job status WAITING_USER) and go out when the user is turned ON; only group
+// replies are dropped, because a late reply makes no sense. Applied when queueing and again when Hugo claims.
+// BETELL's receipt block stays on top of it and is final.
 import type { Firestore } from "firebase-admin/firestore";
 import { isDispersionReceiptBlocked } from "./whatsappDeliveryDomain";
 
 export const USER_SEND_FIELD = "userSendEnabled";
+/** Held for a user who is OFF: outside Hugo's queue, so it never crowds out other sends. */
+export const WAITING_USER_STATUS = "WAITING_USER";
 
 const clean = (value: unknown) => String(value ?? "").trim().slice(0, 300);
 const safeId = (value: string) => value !== "" && !value.includes("/");
 
 export type SendGateInput = { sourceType: unknown; sourceId: unknown; clienteId: unknown; internalTeam?: unknown };
-export type SendGateBlock = "OWNER_RECEIPT_BLOCKED" | "USER_SEND_OFF";
+export type SendGateBlock = { reason: "OWNER_RECEIPT_BLOCKED" | "USER_SEND_OFF"; waitingUserIds: string[] };
+
+/** A user-off block holds documents; group replies and BETELL's receipts are dropped instead. */
+export function holdsForUser(block: SendGateBlock | null, sourceType: unknown): boolean {
+  return block?.reason === "USER_SEND_OFF" && clean(sourceType) !== "GRUPO_RESPUESTA";
+}
 
 /** Why this send must not happen, or null when it may. `read` is a plain or transactional document read. */
 export async function sendGateBlock(db: Firestore, read: (ref: any) => Promise<any>, config: Record<string, any> | null | undefined, input: SendGateInput): Promise<SendGateBlock | null> {
@@ -30,12 +39,13 @@ export async function sendGateBlock(db: Firestore, read: (ref: any) => Promise<a
     }
     const client = await data("clients", clientId);
     if (sourceType === "DISPERSION_COMPROBANTE") {
-      if (isDispersionReceiptBlocked(dispersion, client)) return "OWNER_RECEIPT_BLOCKED";
+      if (isDispersionReceiptBlocked(dispersion, client)) return { reason: "OWNER_RECEIPT_BLOCKED", waitingUserIds: [] };
       if (clean(dispersion?.adminId)) owners.push(clean(dispersion?.adminId));
     }
     owners.push(clean(client?.adminId || client?.createdBy));
   }
   const switches = config?.[USER_SEND_FIELD] || {};
   // An unknown owner is OFF.
-  return owners.every((owner) => owner !== "" && switches[owner] === true) ? null : "USER_SEND_OFF";
+  const off = owners.filter((owner) => owner === "" || switches[owner] !== true);
+  return off.length ? { reason: "USER_SEND_OFF", waitingUserIds: [...new Set(off.filter(Boolean))] } : null;
 }

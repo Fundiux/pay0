@@ -19,7 +19,8 @@ export function UserSendSwitches() {
 
   async function toggle(user: WhatsAppUserSendSwitch) {
     const next = !user.enabled;
-    if (next && !window.confirm(`¿Activar el envío por WhatsApp de ${user.name}? Sus documentos nuevos podrán llegar a sus clientes.`)) return;
+    const pending = user.waiting > 0 ? ` Se enviarán ${user.waiting} documento(s) en espera.` : "";
+    if (next && !window.confirm(`¿Activar el envío por WhatsApp de ${user.name}?${pending} Sus documentos podrán llegar a sus clientes.`)) return;
     setSaving(user.userId);
     setError("");
     try {
@@ -36,7 +37,7 @@ export function UserSendSwitches() {
     <section className="rounded-xl border border-white/10 bg-white/5 p-4">
       <h2 className="text-lg font-semibold">Envío por usuario</h2>
       <p className="mt-1 text-sm text-slate-400">
-        Un envío sale solo si el interruptor general y el del usuario están activados. Lo que se detenga mientras el usuario está bloqueado no se envía después.
+        Un envío sale solo si el interruptor general y el del usuario están activados. Los documentos de un usuario bloqueado quedan en espera y salen al activarlo; las respuestas en grupos no se guardan.
       </p>
       {error ? <p className="mt-2 text-sm text-rose-300">{error}</p> : null}
       <ul className="mt-3 divide-y divide-white/10">
@@ -46,6 +47,7 @@ export function UserSendSwitches() {
               <div className="font-medium">{user.name}</div>
               <div className="text-xs text-slate-400">
                 {user.enabled ? "Envío activado" : "Envío bloqueado"}
+                {user.waiting > 0 ? ` · ${user.waiting} en espera` : ""}
                 {user.receiptsAlwaysBlocked ? " · Sus comprobantes de dispersión no se envían nunca" : ""}
               </div>
             </div>

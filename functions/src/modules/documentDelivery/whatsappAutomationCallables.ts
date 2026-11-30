@@ -3,7 +3,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { logActivity } from "../../utils/logActivity";
 import { findDocumentSenderBinding } from "./whatsappRoutes";
 import { isWithinHugoHours, RECEIPT_BLOCKED_OWNER_IDS } from "./whatsappDeliveryDomain";
-import { USER_SEND_FIELD } from "./whatsappUserSendGate";
+import { sendGateBlock, USER_SEND_FIELD, WAITING_USER_STATUS } from "./whatsappUserSendGate";
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -247,12 +247,34 @@ export async function readWhatsAppAutomationState(rootId: string) {
   };
 }
 
+const waitingJobs = (rootId: string) => db.collection("documentDeliveryJobs").where("rootId", "==", rootId).where("status", "==", WAITING_USER_STATUS).limit(500).get();
+
+/** Puts back in Hugo's queue what was waiting and may be sent now. The claim gate checks every one again before sending. */
+async function releaseWaitingJobs(rootId: string): Promise<number> {
+  const [jobs, config] = await Promise.all([waitingJobs(rootId), db.collection("whatsappAutomationConfigs").doc(rootId).get()]);
+  let released = 0;
+  for (const job of jobs.docs) {
+    const block = await sendGateBlock(db, (ref) => ref.get(), config.data(), {
+      sourceType: job.get("sourceType"), sourceId: job.get("sourceId"), clienteId: job.get("clienteId"), internalTeam: job.get("internalTeam"),
+    });
+    if (block?.reason === "USER_SEND_OFF") {
+      await job.ref.update({ waitingUserIds: block.waitingUserIds });
+      continue;
+    }
+    await job.ref.update({ status: "READY_FOR_SEND", waitingUserIds: FieldValue.delete(), releasedAt: FieldValue.serverTimestamp(),
+      releasedAtMs: Date.now(), updatedAt: FieldValue.serverTimestamp() });
+    released += 1;
+  }
+  return released;
+}
+
 /** The users who own clients (superadmin and admin) of this root, each with their send switch. */
 async function listUserSendSwitches(rootId: string) {
-  const [users, rootUser, config] = await Promise.all([
+  const [users, rootUser, config, waiting] = await Promise.all([
     db.collection("users").where("rootId", "==", rootId).limit(200).get(),
     db.collection("users").doc(rootId).get(),
     db.collection("whatsappAutomationConfigs").doc(rootId).get(),
+    waitingJobs(rootId),
   ]);
   const switches = asRecord(config.get(USER_SEND_FIELD));
   const byId = new Map<string, Record<string, any>>(users.docs.map((doc) => [doc.id, asRecord(doc.data())]));
@@ -264,6 +286,7 @@ async function listUserSendSwitches(rootId: string) {
       name: cleanText(user.username || user.nombreUsuario || user.displayName || user.nombre) || "Usuario sin nombre",
       enabled: switches[userId] === true,
       receiptsAlwaysBlocked: RECEIPT_BLOCKED_OWNER_IDS.has(userId),
+      waiting: waiting.docs.filter((job) => (job.get("waitingUserIds") || []).includes(userId)).length,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "es"));
 }
@@ -276,17 +299,18 @@ export const setWhatsAppUserSendEnabled = onCall({ cors: true, timeoutSeconds: 3
   if (!userId || typeof enabled !== "boolean") throw new HttpsError("invalid-argument", "Usuario y estado requeridos.");
   const target = (await listUserSendSwitches(auth.rootId)).find((user) => user.userId === userId);
   if (!target) throw new HttpsError("not-found", "Usuario no disponible.");
-  // Nested merge: only this user's switch changes. Turning it on never queues anything older.
+  // Nested merge: only this user's switch changes.
   await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
     { rootId: auth.rootId, [USER_SEND_FIELD]: { [userId]: enabled } }, { merge: true });
+  const released = enabled ? await releaseWaitingJobs(auth.rootId) : 0;
   await logActivity({
     event: enabled ? "WHATSAPP_ENVIO_USUARIO_ACTIVADO" : "WHATSAPP_ENVIO_USUARIO_BLOQUEADO",
     rootId: auth.rootId, adminId: auth.rootId, actorUid: auth.uid, actorName: actorName(auth), actorUsername: actorName(auth), actorRole: auth.role,
     referenceId: userId, referenceType: "whatsapp_automation", entityId: userId, entityType: "whatsapp_automation",
     description: `Envio por WhatsApp ${enabled ? "activado" : "bloqueado"} para ${target.name}.`,
-    extra: { enabled },
+    extra: { enabled, released },
   }).catch(() => undefined);
-  return { ok: true, users: await listUserSendSwitches(auth.rootId) };
+  return { ok: true, released, users: await listUserSendSwitches(auth.rootId) };
 });
 
 export const getWhatsAppAutomationConfig = onCall(

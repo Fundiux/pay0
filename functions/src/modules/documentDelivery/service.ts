@@ -301,6 +301,7 @@ export async function prepareDocumentDeliveryJobCore(
       "READY_FOR_SEND",
       "SENDING",
       "BLOCKED_UNCERTAIN",
+      "WAITING_USER",
     ].includes(cleanText(existing.status, 80).toUpperCase())
   );
 

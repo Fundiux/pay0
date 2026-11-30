@@ -2,7 +2,7 @@
 // server flows that produce a client message directly (the signature link).
 import * as admin from "firebase-admin";
 import { prepareDocumentDeliveryJobCore } from "./service";
-import { sendGateBlock } from "./whatsappUserSendGate";
+import { holdsForUser, sendGateBlock, WAITING_USER_STATUS } from "./whatsappUserSendGate";
 import { releaseWhatsAppJobDeliveriesCore } from "./whatsappReleaseCallables";
 import { readWhatsAppAutomationState } from "./whatsappAutomationCallables";
 import { clientFacingFileName, type DeliverySourceType } from "./whatsappDeliveryDomain";
@@ -49,9 +49,10 @@ export async function queueAutomaticClientDelivery(input: AutomaticDeliveryInput
   const db = admin.firestore();
   const config = (await db.doc(`whatsappAutomationConfigs/${input.rootId}`).get()).data();
   const blocked = await sendGateBlock(db, (ref) => ref.get(), config, input);
-  if (blocked) {
-    console.log("[WHATSAPP AUTO] NO ENCOLADO", input.sourceType, blocked);
-    return blocked;
+  const held = holdsForUser(blocked, input.sourceType);
+  if (blocked && !held) {
+    console.log("[WHATSAPP AUTO] NO ENCOLADO", input.sourceType, blocked.reason);
+    return blocked.reason;
   }
 
   const prepared: any = await prepareDocumentDeliveryJobCore(
@@ -94,6 +95,11 @@ export async function queueAutomaticClientDelivery(input: AutomaticDeliveryInput
 
   try {
     const released = await releaseWhatsAppJobDeliveriesCore({ jobId: prepared.jobId, uid: "system", actorName: "Sistema" });
+    if (held) {
+      await db.doc(`documentDeliveryJobs/${prepared.jobId}`).update({ status: WAITING_USER_STATUS, waitingUserIds: blocked!.waitingUserIds });
+      console.log("[WHATSAPP AUTO] EN ESPERA DE USUARIO", input.sourceType);
+      return WAITING_USER_STATUS;
+    }
     console.log("[WHATSAPP AUTO] LIBERADO", input.sourceType, released.releasedCount);
     return "RELEASED";
   } catch (error: any) {

@@ -332,13 +332,20 @@ async function queueQuotation() {
     assert.equal((await job(jobId)).status, 'OMITTED');
   });
 
-  await test('a-user-with-sending-off-queues-nothing-and-what-was-waiting-is-dropped', async () => {
+  await test('a-user-with-sending-off-holds-documents-and-they-go-out-when-turned-on', async () => {
     const config = db.doc(`whatsappAutomationConfigs/${rootId}`);
     const send = value => config.set({ userSendEnabled: { [ownerUid]: value } }, { merge: true });
     const link = suffix => queueAutomaticClientDelivery({ rootId, sourceType: 'CONSTANCIA_FIRMA_LINK', sourceId: `${run}-user-${suffix}`, clienteId: clientId, caption: 'Firma.', textBody: 'Hola.', linkToken: 'x'.repeat(30), notes: 'test' });
+    // Earlier connector runs re-synced the chat list; the client's group is visible again for this case.
+    await db.doc(`whatsappAgentChats/${hugo.binding.id}__${encodeURIComponent(group)}`).set({ rootId, bindingId: hugo.binding.id, chatId: group, name: 'Cliente Norte - Documentos', isGroup: true, active: true });
     await send(false);
-    assert.equal(await link('off'), 'USER_SEND_OFF');
-    assert.equal((await db.collection('documentDeliveryJobs').where('sourceId', '==', `${run}-user-off`).get()).size, 0);
+    assert.equal(await link('off'), 'WAITING_USER');
+    const heldAtQueue = (await db.collection('documentDeliveryJobs').where('sourceId', '==', `${run}-user-off`).get()).docs;
+    assert.deepEqual(heldAtQueue.map(doc => [doc.get('status'), doc.get('waitingUserIds')]), [['WAITING_USER', [ownerUid]]]);
+    // Queueing the same document again neither duplicates it nor releases it.
+    await link('off');
+    assert.equal((await db.collection('documentDeliveryJobs').where('sourceId', '==', `${run}-user-off`).get()).size, 1);
+    assert.equal((await job(heldAtQueue[0].id)).status, 'WAITING_USER');
     // Queued while ON, switched OFF before Hugo takes it: never handed over, and it leaves the queue.
     const jobId = `${run}-job-user-waiting`;
     await db.doc(`documentDeliveryJobs/${jobId}`).set({ rootId, channel: 'WHATSAPP', sourceType: 'COTIZACION_PDF', sourceId: `${run}-user-waiting`, clienteId: clientId, status: 'READY_FOR_SEND',
@@ -349,12 +356,22 @@ async function queueQuotation() {
       if (!claim) break;
       assert.notEqual(claim.jobId, jobId);
     }
-    assert.deepEqual((await deliveriesOf(jobId)).map(delivery => [delivery.status, delivery.omitReason]), [['OMITTED', 'USER_SEND_OFF']]);
-    assert.equal((await job(jobId)).status, 'OMITTED');
+    assert.deepEqual((await deliveriesOf(jobId)).map(delivery => delivery.status), ['PENDING_SEND']);
+    assert.equal((await job(jobId)).status, 'WAITING_USER');
+    // A group reply is dropped, never held.
+    const replyId = `${run}-job-user-reply`;
+    await db.doc(`documentDeliveryJobs/${replyId}`).set({ rootId, channel: 'WHATSAPP', sourceType: 'GRUPO_RESPUESTA', sourceId: replyId, clienteId: ownerUid, textBody: 'Buen día', status: 'READY_FOR_SEND', createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    await db.doc(`documentDeliveryJobs/${replyId}/deliveries/d1`).set({ rootId, status: 'PENDING_SEND', chatId: group, chatName: 'Cliente Norte - Documentos' });
+    await hugo.transport.operate('CLAIM_DELIVERY', {});
+    assert.equal((await job(replyId)).status, 'OMITTED');
     // The user switch is separate from the master switch, only for superadmin, and BETELL's receipts stay blocked even when ON.
     await assert.rejects(() => setWhatsAppUserSendEnabled.run({ auth: { uid: 'nobody' }, data: { userId: ownerUid, enabled: true } }));
     const saved = await setWhatsAppUserSendEnabled.run({ auth: { uid: ownerUid }, data: { userId: ownerUid, enabled: true } });
-    assert.deepEqual(saved.users.map(user => [user.userId, user.enabled]), [[ownerUid, true]]);
+    assert.deepEqual(saved.users.map(user => [user.userId, user.enabled, user.waiting]), [[ownerUid, true, 0]]);
+    assert.ok(saved.released >= 2, 'what was waiting goes back to the queue');
+    assert.equal((await job(jobId)).status, 'READY_FOR_SEND');
+    assert.equal((await job(heldAtQueue[0].id)).status, 'READY_FOR_SEND');
+    assert.equal((await job(replyId)).status, 'OMITTED');
     assert.equal((await config.get()).get('enabled'), true);
     const betell = 'lcOz4nO5DTbksM3Lbz3hJcCpCdu1';
     await config.set({ userSendEnabled: { [betell]: true } }, { merge: true });

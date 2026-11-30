@@ -28,6 +28,7 @@ function statusLabel(job: WhatsAppQrJob) {
   const value = status(job);
   if (value === "READY_FOR_MANUAL_SEND") return "Pendiente";
   if (value === "READY_FOR_SEND") return "En cola";
+  if (value === "WAITING_USER") return "En espera (usuario bloqueado)";
   if (value === "SENDING") return "Enviando";
   if (["OMITTED", "OMITTED_BACKLOG_RESET"].includes(value)) return "Omitido";
   if (value === "CANCELLED") return "Cancelado";

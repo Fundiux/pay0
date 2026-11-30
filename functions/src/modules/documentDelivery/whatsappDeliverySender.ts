@@ -17,7 +17,7 @@ import {
   normalizeDeliverySourceType,
   type ReportOutcome,
 } from "./whatsappDeliveryDomain";
-import { sendGateBlock, type SendGateBlock } from "./whatsappUserSendGate";
+import { holdsForUser, sendGateBlock, WAITING_USER_STATUS, type SendGateBlock } from "./whatsappUserSendGate";
 
 export type DocumentUrlSigner = (storagePath: string, expectedGeneration: unknown) => Promise<string>;
 
@@ -132,6 +132,7 @@ export class WhatsAppDocumentSender {
       const deliveries = deliveriesByJob[jobIndex].docs;
       const statuses = new Map<string, string>(deliveries.map((d: any) => [d.id, clean(d.get("status"), 80)]));
       let changed = false;
+      const block = blocks[jobIndex], held = holdsForUser(block, job.sourceType);
       for (const deliveryDoc of deliveries) {
         const delivery = deliveryDoc.data() || {};
         const decision = decideClaim(delivery, nowMs);
@@ -144,10 +145,20 @@ export class WhatsAppDocumentSender {
             this.describe(job, delivery, "quedó sin confirmar; requiere revisión antes de reenviar"), { reason: "LEASE_EXPIRED_AFTER_ATTEMPT" });
           continue;
         }
-        if (claimed || (decision !== "CLAIM" && decision !== "RECLAIM_EXPIRED")) continue;
-        const invalid = blocks[jobIndex] || this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
+        if (held) {
+          // Nothing is handed over. An expired lease that never reached the attempt step goes back to pending.
+          if (decision === "RECLAIM_EXPIRED") {
+            tx.update(deliveryDoc.ref, { status: "PENDING_SEND", lease: null, updatedAt: FieldValue.serverTimestamp() });
+            statuses.set(deliveryDoc.id, "PENDING_SEND");
+            changed = true;
+          }
+          continue;
+        }
+        // A blocked send is dropped even while another delivery is being claimed in this pass.
+        if ((claimed && !block) || (decision !== "CLAIM" && decision !== "RECLAIM_EXPIRED")) continue;
+        const invalid = block?.reason || this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
         if (invalid) {
-          const omit = invalid === "LINK_NOT_PENDING" || invalid === blocks[jobIndex];
+          const omit = invalid === "LINK_NOT_PENDING" || invalid === block?.reason;
           tx.update(deliveryDoc.ref, omit
             ? { status: "OMITTED", omitReason: invalid, omittedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }
             : { status: "ERROR", lastError: invalid, errorAt: FieldValue.serverTimestamp(), lease: null, updatedAt: FieldValue.serverTimestamp() });
@@ -187,8 +198,11 @@ export class WhatsAppDocumentSender {
           })) : [],
         };
       }
-      if (changed) {
-        tx.update(jobDoc.ref, { status: aggregateJobStatus([...statuses.values()], blocks[jobIndex] ? "OMITTED" : clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
+      const values = [...statuses.values()];
+      if (held && values.includes("PENDING_SEND") && !values.includes("SENDING")) {
+        tx.update(jobDoc.ref, { status: WAITING_USER_STATUS, waitingUserIds: block!.waitingUserIds, updatedAt: FieldValue.serverTimestamp() });
+      } else if (changed) {
+        tx.update(jobDoc.ref, { status: aggregateJobStatus(values, block ? "OMITTED" : clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
       }
     });
     return claimed ? { delivery: claimed } : { delivery: null, reason: "NOTHING_TO_SEND" };

@@ -94,7 +94,7 @@ export async function setWhatsAppAutomationEnabled(
   };
 }
 
-export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean };
+export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean; waiting: number };
 
 export async function listWhatsAppUserSendSwitches(): Promise<WhatsAppUserSendSwitch[]> {
   const result = await httpsCallable<Record<string, never>, { userSend?: WhatsAppUserSendSwitch[] }>(functions, "getWhatsAppAutomationConfig")({});
