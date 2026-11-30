@@ -587,6 +587,18 @@ async function queueQuotation() {
     assert.ok(claim.delivery.mention && /^i\d$/.test(claim.delivery.mention.messageId));
   });
 
+  await test('a-solicitud-imported-from-iq-never-raises-a-group-notice', async () => {
+    const { alertClientGroupOnSolicitud } = require('../../functions/lib/modules/documentDelivery/clientGroupAlerts.js');
+    const cliente = run + '-c-importado';
+    await db.doc('clients/' + cliente).set({ rootId, name: 'Cliente Importado', adminId: ownerUid, whatsapp: '5215550000078' });
+    const fire = (solicitudId, extra) => alertClientGroupOnSolicitud.run({ params: { solicitudId }, data: { data: () => ({ rootId, clienteId: cliente, createdBy: ownerUid, ...extra }) } });
+    const noticed = async () => (await db.collection('documentDeliveryJobs').where('sourceType', '==', 'AVISO_GRUPO_INTERNO').get()).docs.filter(d => d.get('clienteId') === cliente).length;
+    for (const [index, importMode] of ['DAILY_SYNC', undefined].entries()) await fire('imp-' + index, { source: 'IQ_IMPORT', ...(importMode ? { importMode } : {}) });
+    assert.equal(await noticed(), 0, 'imported solicitudes are silent');
+    await fire('nueva-1', {});
+    assert.equal(await noticed(), 1, 'a new PAY0 solicitud still raises its notice');
+  });
+
   await test('a-solicitud-without-group-names-the-user-who-uploaded-it-one-notice-each', async () => {
     const { alertIfClientGroupIncomplete } = require('../../functions/lib/modules/documentDelivery/clientGroupAlerts.js');
     const owner = ownerUid, juan = run + '-juan', cliente = run + '-c-juan';

@@ -3,6 +3,7 @@ import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { queueAutomaticClientDelivery } from "./whatsappAutomaticDelivery";
 import { buildGroupAlertText, checkClientGroupAgents, mexicoDayStartMs } from "./whatsappDeliveryDomain";
 import { readInternalGroup, resolveInternalOwnerAdminId } from "./internalGroupOwner";
+import { IQ_HISTORICAL_IMPORT_SOURCE } from "../iq/historicalImportGuard";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -75,6 +76,8 @@ export const alertClientGroupOnSolicitud = onDocumentCreated(
   { document: "solicitudes/{solicitudId}", region: "us-central1", retry: false, maxInstances: 1, concurrency: 1, timeoutSeconds: 120, memory: "512MiB" },
   async (event) => {
     const solicitud = event.data?.data() || {};
+    // A solicitud imported or recovered from IQ is not news: nobody uploaded it, so it never raises a notice (any import mode).
+    if (clean(solicitud.source) === IQ_HISTORICAL_IMPORT_SOURCE) return;
     const rootId = clean(solicitud.rootId);
     const clienteId = clean(solicitud.clienteId ?? solicitud.clientId, 300);
     try {
