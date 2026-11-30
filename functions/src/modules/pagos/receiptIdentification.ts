@@ -4,8 +4,9 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { requireClientOperationalAccess } from "../clientDelegations/access";
 import { isMergedClient, mergedIntoOf, resolveCanonicalClientId } from "../clients/mergeDomain";
 import { getReceiptActorCorrectionState } from "./receiptLearning";
+import { dayMexico } from "../paymentApplications/complementPolicy";
 import { resolveReceiptOperationType } from "./receiptOperationType";
-import { selectReceiptIdentity, matchReceiptIdentity, normalizeReceiptReference, normalizeReceiptName, receiptAliasAllowed, receiptCurrency, receiptRegistrationReasons, type ReceiptCatalogItem, type ReceiptSignals } from "./receiptIdentificationDomain";
+import { selectReceiptIdentity, matchReceiptIdentity, normalizeReceiptReference, normalizeReceiptName, receiptAliasAllowed, receiptCurrency, receiptRegistrationReasons, verifiedReceiptDate, type ReceiptCatalogItem, type ReceiptSignals } from "./receiptIdentificationDomain";
 
 type Actor = { uid: string; rootId: string; role: "superadmin" | "admin" | "operador" };
 const clean = (value: unknown) => String(value ?? "").trim();
@@ -14,6 +15,7 @@ export type ReceiptIdentificationResult = {
   reasons: string[]; evidence: { client: string[]; company: string[] };
   createPayload: Record<string, any> | null; pagoId: string | null;
   receiptPending?: boolean;
+  uploadDateFallback?: string;
   resolvedOperationTypeKey?: string;
   verifiedMatches?: { client: ReceiptIdentityOption | null; company: ReceiptIdentityOption | null };
   candidates?: { client: ReceiptIdentityOption[]; company: ReceiptIdentityOption[] };
@@ -36,8 +38,9 @@ async function allowedCompany(db: Firestore, actor: Actor, company: ReceiptCatal
 }
 
 /** Called only with bytes and parsed signals obtained by the server parser. */
-export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor; receipt: ReceiptSignals; contentSha256: string; operationTypeKey?: string; analysisId?: string; readerVersion?: string; semanticReceipt?: Record<string, unknown>; selectedClientId?: string; selectedCompanyId?: string; correctionVersion?: number }): Promise<ReceiptIdentificationResult> {
-  const { db, actor, receipt } = input;
+export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor; receipt: ReceiptSignals; contentSha256: string; operationTypeKey?: string; analysisId?: string; readerVersion?: string; semanticReceipt?: Record<string, unknown>; selectedClientId?: string; selectedCompanyId?: string; correctionVersion?: number; uploadedAt?: Date }): Promise<ReceiptIdentificationResult> {
+  const { db, actor, receipt, uploadedAt = new Date() } = input;
+  const bankDate = verifiedReceiptDate(receipt);
   const operationResolution = await resolveReceiptOperationType({ db, rootId: actor.rootId, operationTypeKey: input.operationTypeKey });
   const operationTypeKey = operationResolution.key;
   const resolvedOperation = operationTypeKey && !operationResolution.reason ? { resolvedOperationTypeKey: operationTypeKey } : {};
@@ -77,13 +80,8 @@ export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor
   const clientSelection = selectReceiptIdentity(authorizedClients, clientSignals, selectedClient.id, { party: "CLIENT", ...(selectedClient.learned ? { selectionEvidence: "LEARNED_ALIAS" } : {}) });
   const companySelection = selectReceiptIdentity(authorizedCompanies, companySignals, selectedCompany.id, { party: "COMPANY", ...(selectedCompany.learned ? { selectionEvidence: "LEARNED_ALIAS" } : {}) });
   const clientMatch = clientSelection.match, companyMatch = companySelection.match;
-  const reasons = [...receiptRegistrationReasons(receipt, operationTypeKey), ...clientMatch.reasons.map(reason => `CLIENT_${reason}`), ...companyMatch.reasons.map(reason => `COMPANY_${reason}`)];
-  if (clients.size > 500 || companies.size > 500) reasons.push("CATALOG_REQUIRES_REVIEW");
-  if (operationResolution.reason && !reasons.includes(operationResolution.reason)) reasons.push(operationResolution.reason);
   const client = authorizedClients.find(item => item.id === clientMatch.id);
   const company = authorizedCompanies.find(item => item.id === companyMatch.id);
-  if (clientMatch.id && !client) reasons.push("CLIENT_ACCESS_REQUIRES_REVIEW");
-  if (companyMatch.id && !company) reasons.push("COMPANY_ACCESS_REQUIRES_REVIEW");
   const option = (item: ReceiptCatalogItem, kind: "client" | "company"): ReceiptIdentityOption => ({
     id: item.id, name: clean(item.razonSocial || item.name || item.nombre || item.nombreComercial || item.clienteNombre || item.displayName || item.businessName || item.legalName || item.commercialName || item.companyName || item.clientName || item.alias || item.depositAlias),
     ...(kind === "company" ? { despachoId: clean(item.despachoId) } : {}),
@@ -91,22 +89,6 @@ export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor
   });
   const candidates = { client: clientSelection.candidates.map(item => option(item, "client")), company: companySelection.candidates.map(item => option(item, "company")) };
   const verifiedMatches = { client: client ? option(client, "client") : null, company: company ? option(company, "company") : null };
-  // A unique exact authorized identity is sufficient for pending registration;
-  // reconciliation and canonical creation validations remain separate.
-  const ready = reasons.length === 0 && !!client && !!company;
-  const createPayload = ready ? {
-    clienteId: client!.id, companyId: company!.id, despachoId: clean(company!.despachoId),
-    empresaNombre: clean(company!.razonSocial || company!.name || company!.nombre), operationTypeKey,
-    montoTotal: Number(receipt.amount), fechaPago: clean(receipt.date), paymentTime: clean(receipt.time) || "12:00:00",
-    paymentForm: clean(receipt.paymentForm) || "03", referencia: clean(receipt.reference), concepto: clean(receipt.concept).slice(0, 1000), moneda: receiptCurrency(receipt), notaInicial: "",
-    detectedBankName: clean(receipt.bankName), detectedSenderName: clean(receipt.senderName), detectedBeneficiaryName: clean(receipt.beneficiaryName),
-    detectedSourceAccount: clean(receipt.account), detectedDestinationAccount: clean(receipt.destinationAccount),
-    detectedPayerRfc: clean(receipt.payerRfc), detectedBeneficiaryRfc: clean(receipt.beneficiaryRfc),
-    operatorSelectedBankName: clean(company!.bankName || company!.banco), operatorSelectedAccount: clean(company!.bankClabe || company!.clabe || company!.cuenta),
-    receiptIdentificationId: id,
-    receiptAnalysisId: clean(input.analysisId), receiptReaderVersion: clean(input.readerVersion),
-    receiptSemantic: input.semanticReceipt || null,
-  } : null;
   const evidence = { client: clientMatch.evidence, company: companyMatch.evidence };
   return db.runTransaction(async tx => {
     const existing = await tx.get(ref);
@@ -116,6 +98,29 @@ export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor
         throw new HttpsError("aborted", "El comprobante cambió; vuelve a validar los datos actuales.");
       }
     }
+    const uploadDateFallback = bankDate ? "" : clean(existing.get("uploadDateFallback")) ||
+      dayMexico(existing.get("createdAt")?.toDate() ?? uploadedAt);
+    const reasons = [...receiptRegistrationReasons(receipt, operationTypeKey, uploadDateFallback), ...clientMatch.reasons.map(reason => `CLIENT_${reason}`), ...companyMatch.reasons.map(reason => `COMPANY_${reason}`)];
+    if (clients.size > 500 || companies.size > 500) reasons.push("CATALOG_REQUIRES_REVIEW");
+    if (operationResolution.reason && !reasons.includes(operationResolution.reason)) reasons.push(operationResolution.reason);
+    if (clientMatch.id && !client) reasons.push("CLIENT_ACCESS_REQUIRES_REVIEW");
+    if (companyMatch.id && !company) reasons.push("COMPANY_ACCESS_REQUIRES_REVIEW");
+    // A unique exact authorized identity is sufficient for pending registration;
+    // reconciliation and canonical creation validations remain separate.
+    const ready = reasons.length === 0 && !!client && !!company;
+    const createPayload = ready ? {
+      clienteId: client!.id, companyId: company!.id, despachoId: clean(company!.despachoId),
+      empresaNombre: clean(company!.razonSocial || company!.name || company!.nombre), operationTypeKey,
+      montoTotal: Number(receipt.amount), fechaPago: bankDate || uploadDateFallback, paymentTime: clean(receipt.time) || "12:00:00",
+      paymentForm: clean(receipt.paymentForm) || "03", referencia: clean(receipt.reference), concepto: clean(receipt.concept).slice(0, 1000), moneda: receiptCurrency(receipt), notaInicial: "",
+      detectedBankName: clean(receipt.bankName), detectedSenderName: clean(receipt.senderName), detectedBeneficiaryName: clean(receipt.beneficiaryName),
+      detectedSourceAccount: clean(receipt.account), detectedDestinationAccount: clean(receipt.destinationAccount),
+      detectedPayerRfc: clean(receipt.payerRfc), detectedBeneficiaryRfc: clean(receipt.beneficiaryRfc),
+      operatorSelectedBankName: clean(company!.bankName || company!.banco), operatorSelectedAccount: clean(company!.bankClabe || company!.clabe || company!.cuenta),
+      receiptIdentificationId: id,
+      receiptAnalysisId: clean(input.analysisId), receiptReaderVersion: clean(input.readerVersion),
+      receiptSemantic: uploadDateFallback ? { ...input.semanticReceipt, paymentDateSource: "RECEIPT_UPLOAD_DATE" } : input.semanticReceipt || null,
+    } : null;
     if (existing.exists && existing.get("status") === "REGISTERED") {
       const pagoId = clean(existing.get("pagoId"));
       const pago = pagoId ? await tx.get(db.doc(`pagos/${pagoId}`)) : null;
@@ -130,13 +135,14 @@ export async function identifyParsedReceipt(input: { db: Firestore; actor: Actor
         verifiedMatches, candidates, createPayload: null, pagoId: pagoId || null, receiptPending: !!receiptPending };
     }
     const status = ready ? "READY" : "REQUIRES_REVIEW";
-    tx.set(ref, { schemaVersion: 1, rootId: actor.rootId, actorUid: actor.uid, source: "RECEIPT", contentSha256: input.contentSha256,
+    const fallback = uploadDateFallback ? { uploadDateFallback } : {};
+    tx.set(ref, { ...fallback, schemaVersion: 1, rootId: actor.rootId, actorUid: actor.uid, source: "RECEIPT", contentSha256: input.contentSha256,
       status, reasons, evidence, verifiedMatches, candidates, correctionVersion: input.correctionVersion ?? 0, createPayload, stage: ready ? "IDENTIFIED" : "REQUIRES_REVIEW",
       analysisId: clean(input.analysisId) || null, readerVersion: clean(input.readerVersion) || null,
       updatedAt: FieldValue.serverTimestamp(), ...(!existing.exists ? { createdAt: FieldValue.serverTimestamp() } : {}),
       attempts: FieldValue.increment(1), metricDetected: true, metricIdentifiedAutomatically: ready, metricRequiresReview: !ready,
     }, { merge: true });
-    return { ...resolvedOperation, id, status, reasons, evidence, verifiedMatches, candidates, createPayload, pagoId: null };
+    return { ...resolvedOperation, ...fallback, id, status, reasons, evidence, verifiedMatches, candidates, createPayload, pagoId: null };
   });
 }
 

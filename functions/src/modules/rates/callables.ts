@@ -12,6 +12,7 @@ import {
   assertUserId,
   normalizePricingMode,
 } from "./validators";
+import { minimumRateForBase } from "./percentBase";
 import { buildOperationTypeAliases, normalizeOperationTypeKey } from "../operation-types/canonical";
 import { logActivity } from "../../utils/logActivity";
 import { assertAuthorized } from "../../utils/authGuard";
@@ -390,13 +391,15 @@ export const setUserOperationCost = onCall(
       ? "SUBTOTAL"
       : "TOTAL";
 
-  calculationBaseType = clientRequestedCalculationBaseType;
-  if (assignedCost < baseInheritedCost) {
+    const minimum = minimumRateForBase(
+      baseInheritedCost, pricingMode, calculationBaseType, clientRequestedCalculationBaseType,
+    );
+    calculationBaseType = clientRequestedCalculationBaseType;
+    if (assignedCost < minimum) {
+      const minimumLabel = pricingMode === "PERCENT" ? `${minimum}% sobre ${calculationBaseType.toLowerCase()}` : `$${minimum}`;
       throw new HttpsError(
         "failed-precondition",
-        inheritedFromType === "user"
-          ? `El costo del usuario no puede ser menor al costo heredado del usuario superior (${baseInheritedCost}).`
-          : `El costo del usuario no puede ser menor al costo base del despacho (${baseInheritedCost}).`
+        `El costo del usuario debe cubrir el costo heredado. Mínimo: ${minimumLabel}.`
       );
     }
 
@@ -638,13 +641,15 @@ export const setClientOperationCost = onCall(
       ? "SUBTOTAL"
       : "TOTAL";
 
-  calculationBaseType = clientRequestedCalculationBaseType;
-  if (assignedCost < baseInheritedCost) {
+    const minimum = minimumRateForBase(
+      baseInheritedCost, pricingMode, calculationBaseType, clientRequestedCalculationBaseType,
+    );
+    calculationBaseType = clientRequestedCalculationBaseType;
+    if (assignedCost < minimum) {
+      const minimumLabel = pricingMode === "PERCENT" ? `${minimum}% sobre ${calculationBaseType.toLowerCase()}` : `$${minimum}`;
       throw new HttpsError(
         "failed-precondition",
-        inheritedFromType === "user"
-          ? `El costo del cliente no puede ser menor al costo heredado del usuario superior (${baseInheritedCost}).`
-          : `El costo del cliente no puede ser menor al costo base del despacho (${baseInheritedCost}).`
+        `El costo del cliente debe cubrir el costo heredado. Mínimo: ${minimumLabel}.`
       );
     }
 

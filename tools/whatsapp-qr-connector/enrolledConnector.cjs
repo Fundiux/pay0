@@ -3,6 +3,7 @@
 // .env, default connector, historic session import, timers or browser at import.
 const { createAuthorityTransport } = require("./connectorAuthority.cjs");
 const readChats = require("./readChats.cjs");
+const { createLocalVoiceTranscriber, MAX_AUDIO_SECONDS, readVoiceAudio, speaksToHugo } = require("./voiceNotes.cjs");
 // Cada lote cabe holgadamente en el límite canónico de 64 KB del servidor.
 const MENTION_TOKEN = "{{MENCION}}"; // same placeholder as functions/src/modules/whatsappAutoReply/mention.ts
 const MAX_BATCH_MESSAGES = 25, MAX_BATCH_BYTES = 40000, MAX_BUFFERED_MESSAGES = 1000;
@@ -19,7 +20,7 @@ const HISTORY_PER_CHAT = 100, HISTORY_TOTAL = 600, HISTORY_SPACING_MS = 1500, HI
 const LINKED_DEVICES_QR_PREFIX = "https://wa.me/settings/linked_devices#";
 const linkedDevicesQr = qr => /^https?:\/\//i.test(String(qr)) ? String(qr) : LINKED_DEVICES_QR_PREFIX + String(qr);
 async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSession, setTimer = setInterval, clearTimer = clearInterval, captureGroups = false,
-  sendDocuments = false, fetchFile, createMedia, onStopped, now = Date.now, notReadyLimitMs = NOT_READY_LIMIT_MS, destroyTimeoutMs = DESTROY_TIMEOUT_MS, qrIdleLimitMs = QR_IDLE_LIMIT_MS, codeFingerprint, codeCheckMs = CODE_CHECK_MS,
+  sendDocuments = false, transcribeVoice, fetchFile, createMedia, onStopped, now = Date.now, notReadyLimitMs = NOT_READY_LIMIT_MS, destroyTimeoutMs = DESTROY_TIMEOUT_MS, qrIdleLimitMs = QR_IDLE_LIMIT_MS, codeFingerprint, codeCheckMs = CODE_CHECK_MS,
   historySpacingMs = HISTORY_SPACING_MS, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   if (!transport?.getBinding() || !client || typeof resetLocalSession !== "function") throw Error("ENROLLED_DEPENDENCIES_REQUIRED");
   if (sendDocuments && (typeof fetchFile !== "function" || typeof createMedia !== "function")) throw Error("SEND_DEPENDENCIES_REQUIRED");
@@ -30,7 +31,7 @@ async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSes
   // The QR stays on the page while it waits: every heartbeat repeats it, so the 10 s heartbeat never hides it as DISCONNECTED.
   let pendingQr = null;
   // Solo se retienen mensajes de grupos que el servidor autorizó para este agente (observedChats del latido).
-  let observedChats = new Set(), addressedOnly = new Set(), watchedInternal = -1, internalCaptured = 0;
+  let observedChats = new Set(), addressedOnly = new Set(), watchedInternal = -1, internalCaptured = 0, voiceAllowed = false;
   const buffer = [];
   const timers = [];
   async function close(reason = "CONNECTOR_FAILED") {
@@ -55,6 +56,7 @@ async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSes
     try {
       const response = await transport.operate("HEARTBEAT", { ready, poll: true, ...(awaitingQr && pendingQr ? { status: "QR_REQUIRED", ...pendingQr } : {}) });
       observedChats = new Set(Array.isArray(response.observedChats) ? response.observedChats.filter(chat => typeof chat === "string") : []);
+      voiceAllowed = response.voiceNotesAllowed === true;
       addressedOnly = new Set(Array.isArray(response.addressedOnlyChats) ? response.addressedOnlyChats.filter(chat => typeof chat === "string") : []);
       // Once per process, as soon as the client is ready and the observed groups are known: read what was missed while away (in the background).
       if (ready && captureGroups && !historyStarted && observedChats.size > 0) { historyStarted = true; recoverHistory().catch(() => undefined); }
@@ -130,6 +132,9 @@ async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSes
   // History recovery state. baselineMs = when this connector was last ready before this start, from the server's first answer.
   let baselineMs = null, historyStarted = false;
   const bufferedIds = new Set();
+  const voicePending = new Set();
+  const voiceEnabled = typeof transcribeVoice === "function";
+  let voiceQueue = Promise.resolve();
   let ownIds = null;
   const idOf = value => String((value && value._serialized) || value || "");
   const numberOf = id => id.split("@")[0].split(":")[0];
@@ -172,7 +177,7 @@ async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSes
       // A recovered message that was already captured live (or recovered) is not buffered twice, and recovery never pushes live messages out.
       if (backfill && (bufferedIds.has(messageId) || buffer.length >= MAX_BUFFERED_MESSAGES)) return false;
       const type = String(message?.type || "chat").slice(0, 40), author = message?.author || (fromMe ? "" : message?.from);
-      if (!backfill && buffer.length >= MAX_BUFFERED_MESSAGES) buffer.shift();
+      if (bufferedIds.has(messageId) || voicePending.has(messageId)) return false;
       // A WhatsApp mention of this very account. In the team's internal group nothing leaves the phone unless it addresses Hugo (his mention or his name).
       // Only a message that mentions someone needs the lookup; every other message is buffered without waiting.
       let mentioned = Array.isArray(message?.mentionedIds) && message.mentionedIds.length > 0 ? await mentionsThisAccount(message) : false;
@@ -180,14 +185,48 @@ async function runEnrolledConnector({ transport, client, encodeQr, resetLocalSes
       if (!mentioned && !fromMe && message?.hasQuotedMsg === true && typeof message.getQuotedMessage === "function") {
         try { mentioned = (await message.getQuotedMessage())?.fromMe === true; } catch { /* no quoted message, not addressed */ }
       }
-      const text = type === "chat" && typeof message?.body === "string" ? message.body.slice(0, 1000) : "";
+      let text = type === "chat" && typeof message?.body === "string" ? message.body.slice(0, 1000) : "";
+      let addressedTranscript = false;
+      if (voiceEnabled && voiceAllowed && !fromMe && !backfill && ["audio", "ptt"].includes(type)) {
+        const recent = () => now() - timestampMs <= 2 * 60 * 1000 && timestampMs <= now() + 30000;
+        const duration = Number(message.duration) || 0;
+        if (stopped || !recent() || duration > MAX_AUDIO_SECONDS ||
+            typeof message.downloadMedia !== "function" || voicePending.size >= 3) return false;
+        voicePending.add(messageId);
+        const queued = voiceQueue.then(async () => {
+          if (stopped || !ready || !voiceAllowed || !observedChats.has(chatId) || !recent()) return "";
+          let timer;
+          const media = await Promise.race([
+            message.downloadMedia(),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(Error("VOICE_DOWNLOAD_TIMEOUT")), 15000); }),
+          ]).finally(() => clearTimeout(timer));
+          const audio = readVoiceAudio(media);
+          return audio ? transcribeVoice(audio) : "";
+        });
+        voiceQueue = queued.then(() => undefined, () => undefined);
+        try {
+          const transcript = String(await queued || "").trim().slice(0, 1000);
+          if (stopped || !ready || !voiceAllowed || !observedChats.has(chatId) || !recent() ||
+              !transcript || !(mentioned || speaksToHugo(transcript))) return false;
+          text = transcript;
+          addressedTranscript = true;
+        } catch {
+          console.log(JSON.stringify({ status: "VOICE_NOTE_TRANSCRIPTION_FAILED" }));
+          return false;
+        } finally {
+          voicePending.delete(messageId);
+        }
+      }
+      if (addressedOnly.has(chatId) && ["ptt", "audio"].includes(type) && !addressedTranscript) return false;
       if (addressedOnly.has(chatId) && !(mentioned || /\bhugo\b/i.test(text.normalize("NFD").replace(/[̀-ͯ]/g, "")))) return false;
       if (addressedOnly.has(chatId)) { internalCaptured++; console.log(JSON.stringify({ status: "INTERNAL_ADDRESSED_CAPTURED", total: internalCaptured, mentioned })); }
+      if (bufferedIds.has(messageId)) return false;
+      if (!backfill && buffer.length >= MAX_BUFFERED_MESSAGES) buffer.shift();
       if (!backfill) captureStats.buffered++;
       capturedChats.add(chatId);
       if (bufferedIds.size > 5000) bufferedIds.clear();
       bufferedIds.add(messageId);
-      buffer.push({ messageId, chatId, fromMe, timestampMs, type, ...(author ? { authorId: String(author).slice(0, 200) } : {}),
+      buffer.push({ messageId, chatId, fromMe, timestampMs, type: addressedTranscript ? "chat" : type, ...(author ? { authorId: String(author).slice(0, 200) } : {}),
         body: text, ...(mentioned ? { mentionsMe: true } : {}) });
       return true;
     } catch { /* un mensaje ilegible nunca detiene el conector */ return false; }
@@ -372,7 +411,7 @@ async function startExplicitly(config) {
   const Auth = pinned.webVersion ? PinnedLocalAuth : LocalAuth;
   // The files whose change means "new version": the connector itself, its launcher and helpers, and the signing policy it loads.
   const crypto = require("node:crypto"), fsSync = require("node:fs");
-  const codeFiles = ["enrolledConnector.cjs", "enrolledLauncher.cjs", "connectorAuthority.cjs", "workerEnrollment.cjs", "readChats.cjs"].map(name => path.join(__dirname, name)).concat(config.policyModule ? [path.resolve(config.policyModule)] : []);
+  const codeFiles = ["enrolledConnector.cjs", "enrolledLauncher.cjs", "connectorAuthority.cjs", "workerEnrollment.cjs", "readChats.cjs", "voiceNotes.cjs", "transcribeVoiceNote.py"].map(name => path.join(__dirname, name)).concat(config.policyModule ? [path.resolve(config.policyModule)] : []);
   const codeFingerprint = () => { const hash = crypto.createHash("sha256"); for (const file of codeFiles) hash.update(file).update(fsSync.readFileSync(file)); return hash.digest("hex"); };
   const client = new Client({ authStrategy: new Auth({ clientId: binding.id, dataPath: sessionRoot }), ...pinned,
     puppeteer: { headless: true, ...(config.executablePath ? { executablePath: config.executablePath } : {}) } });
@@ -382,7 +421,10 @@ async function startExplicitly(config) {
     if (!response.ok) throw Error("DOCUMENT_DOWNLOAD_FAILED");
     return Buffer.from(await response.arrayBuffer());
   };
-  return runEnrolledConnector({ transport, client, codeFingerprint, captureGroups: config.captureGroups === true, sendDocuments: config.sendDocuments === true,
+  const transcribeVoice = config.voiceModelPath
+    ? createLocalVoiceTranscriber({ pythonPath: config.pythonPath, modelPath: config.voiceModelPath })
+    : undefined;
+  return runEnrolledConnector({ transport, client, codeFingerprint, transcribeVoice, captureGroups: config.captureGroups === true, sendDocuments: config.sendDocuments === true,
     onStopped: typeof config.onStopped === "function" ? config.onStopped : undefined,
     fetchFile, createMedia: (mimetype, data, filename) => new MessageMedia(mimetype, data, filename), encodeQr: qr => qrcode.toDataURL(qr, { margin: 1, width: 320 }),
     resetLocalSession: async id => { if (id !== binding.id) throw Error("SESSION_ID_MISMATCH"); await fs.rm(sessionDir, { recursive: true, force: true }); } });

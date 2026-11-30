@@ -12,9 +12,8 @@ import { listCompanies } from "@/services/companies";
 import { listScopedClients } from "@/services/clients";
 import { createSolicitud } from "@/services/solicitudes";
 import { MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, uploadSolicitudDoc } from "@/lib/uploadSolicitudDoc";
-import { prepareOrdenCompraAttachment } from "@/lib/prepareOrdenCompraAttachment";
+import { prepareOrdenCompraAttachments } from "@/lib/prepareOrdenCompraAttachment";
 import {
-  parseOrdenCompraWorkbookFile,
   type ParsedOrdenCompra,
 } from "@/lib/ordenCompraParser";
 import { parseFacturaXmlFile, type ParsedFacturaXml } from "@/lib/facturaXmlParser";
@@ -26,7 +25,7 @@ type ParsedSolicitudSource = ParsedOrdenCompra | ParsedFacturaXml;
 
 type PreviewRow = {
   key: string;
-  file: File;
+  file: File | null;
   sheetName: string;
   parsed: ParsedSolicitudSource;
   documentType: SourceDocumentType;
@@ -60,7 +59,7 @@ function formatMoney(value: unknown) {
 
 function isOcExcel(file: File) {
   const name = String(file.name || "").toLowerCase();
-  return name.endsWith(".xlsx") || name.endsWith(".csv");
+  return name.endsWith(".xlsx");
 }
 
 function isFacturaXml(file: File) {
@@ -225,7 +224,7 @@ export default function OrdenCompraMasivaModal(props: {
           if (!isSolicitudSourceFile(file)) {
             nextRows.push({
               key: `${file.name}-invalid`,
-              file,
+              file: null,
               sheetName: "",
               parsed: {
                 ok: false,
@@ -246,13 +245,13 @@ export default function OrdenCompraMasivaModal(props: {
                 conceptoPrincipal: "",
                 referencia: file.name,
                 operationTypeName: "Factura subtotal",
-                warnings: ["Archivo no es Excel .xlsx, .csv o XML."],
+                warnings: ["El archivo debe ser Excel .xlsx o una factura XML."],
               },
               documentType: "ORDEN_COMPRA",
               clientOption: null,
               companyOption: null,
               operationOption: facturaSubtotalOperation,
-              errors: ["Archivo no es Excel .xlsx, .csv o XML."],
+              errors: ["El archivo debe ser Excel .xlsx o una factura XML."],
               status: "ERROR",
             });
             continue;
@@ -331,53 +330,31 @@ export default function OrdenCompraMasivaModal(props: {
             continue;
           }
 
-          let attachment = file;
-          let parsedSheets: ParsedOrdenCompra[] = [];
-          let readError = "No se pudo leer la Orden de Compra.";
-          try {
-            attachment = await prepareOrdenCompraAttachment(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES);
-            parsedSheets = await parseOrdenCompraWorkbookFile(attachment);
-          } catch (error) {
-            if (error instanceof Error) readError = error.message;
-          }
+          const prepared: Awaited<ReturnType<typeof prepareOrdenCompraAttachments>> = await prepareOrdenCompraAttachments(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES)
+            .catch((error: unknown) => [{ sheetName: "", error: error instanceof Error ? error.message : "No se pudo leer la Orden de Compra." }]);
 
-          if (parsedSheets.length === 0) {
-            nextRows.push({
-              key: `${file.name}-empty`,
-              file: attachment,
-              sheetName: "",
-              parsed: {
-                ok: false,
-                sourceFileName: file.name,
-                sheetName: "",
-                clienteNombre: "",
-                proveedorNombre: "",
-                rfc: "",
-                metodoPago: "",
-                tipoFactura: "",
-                moneda: "",
-                formaPago: "",
-                usoCfdi: "",
-                subtotal: 0,
-                iva: 0,
-                total: 0,
-                montoSolicitud: 0,
-                conceptoPrincipal: "",
-                referencia: file.name,
-                operationTypeName: "Factura subtotal",
-                warnings: [readError],
-              },
-              documentType: "ORDEN_COMPRA",
-              clientOption: null,
-              companyOption: null,
-              operationOption: facturaSubtotalOperation,
-              errors: [readError],
-              status: "ERROR",
-            });
-            continue;
-          }
-
-          parsedSheets.forEach((parsed, sheetIndex) => {
+          prepared.forEach(({ attachment, parsed, sheetName, error }, sheetIndex) => {
+            if (!attachment || !parsed) {
+              const readError = error || "No se pudo preparar la Orden de Compra.";
+              nextRows.push({
+                key: `${file.name}-error-${sheetIndex}`,
+                file: null,
+                sheetName,
+                parsed: {
+                  ok: false, sourceFileName: file.name, sheetName, clienteNombre: "", proveedorNombre: "",
+                  rfc: "", metodoPago: "", tipoFactura: "", moneda: "", formaPago: "", usoCfdi: "", subtotal: 0,
+                  iva: 0, total: 0, montoSolicitud: 0, conceptoPrincipal: "", referencia: file.name,
+                  operationTypeName: "Factura subtotal", warnings: [readError],
+                },
+                documentType: "ORDEN_COMPRA",
+                clientOption: null,
+                companyOption: null,
+                operationOption: facturaSubtotalOperation,
+                errors: [readError],
+                status: "ERROR",
+              });
+              return;
+            }
             const clientOption = matchOptionByLabel(clientOptions, parsed.clienteNombre);
             const companyOption = matchOptionByLabel(companyOptions, parsed.proveedorNombre);
             const operationOption = facturaSubtotalOperation;
@@ -388,7 +365,7 @@ export default function OrdenCompraMasivaModal(props: {
               operationOption ? "" : "Tipo de operacion Factura subtotal no encontrado.",
               parsed.montoSolicitud > 0 ? "" : "Total OC no detectado.",
               parsed.tipoFactura ? "" : "Tipo factura PUE/PPD no detectado.",
-              ...(attachment !== file ? parsed.warnings : []),
+              ...parsed.warnings,
             ].filter(Boolean);
 
             nextRows.push({
@@ -463,7 +440,7 @@ export default function OrdenCompraMasivaModal(props: {
 
     for (const row of targets) {
       try {
-        if (!row.clientOption || !row.companyOption || !row.operationOption) {
+        if (!row.file || !row.clientOption || !row.companyOption || !row.operationOption) {
           throw new Error("Fila sin cliente, empresa o tipo de operacion.");
         }
 
@@ -703,7 +680,7 @@ return;
                   rows.map((row) => (
                     <tr key={row.key} className="border-t border-white/5 align-top">
                       <td className="px-3 py-2">
-                        <div className="text-white">{row.file.name}</div>
+                        <div className="text-white">{row.parsed.sourceFileName}</div>
                         <div className="text-slate-500">{row.sheetName || "-"}</div>
                       </td>
                       <td className="px-3 py-2">

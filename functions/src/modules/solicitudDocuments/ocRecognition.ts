@@ -16,7 +16,7 @@ export type OcRecognitionStatus = "ACCEPTED" | "REVIEW_REQUIRED" | "UNREADABLE";
 export type OcRecognitionLayer = "DETERMINISTIC" | "TOLERANT" | "SEMANTIC";
 export type OcSourceFormat = "XLSX" | "CSV" | "TEXT" | "PDF";
 
-export type OcCandidateItem = { quantity: number; unit: string; productCode: string; description: string; unitPrice: number | null; amount: number | null };
+export type OcCandidateItem = { quantity: number; unit: string; productCode: string; description: string; unitPrice: number | null; amount: number | null; identifier?: string; taxRate?: string };
 export type OcCandidate = {
   items: OcCandidateItem[];
   subtotal: number | null; iva: number | null; retention: number | null; total: number | null;
@@ -163,7 +163,7 @@ const PAGE_NOISE = /^(?:PAGINA|PAG|PAGE|HOJA) ?\d+(?: (?:DE|OF) \d+)?$|^(?:CONTI
 
 type Role = "quantity" | "unit" | "code" | "description" | "unitPrice" | "amount";
 const HEADER_ROLES: Array<[Role, RegExp]> = [
-  ["code", /^(?:CLAVE ?(?:SAT|PROD(?:UCTO)?(?: ?SERV(?:ICIO)?)?|CONCEPTO|SERV)|CODIGO SAT|CLAVE PRODSERV|PROD SERV|SAT CODE)$/],
+  ["code", /^(?:CLAVE PRODUCTOS Y SERVICIOS|CLAVE ?(?:SAT|PROD(?:UCTO)?(?: ?SERV(?:ICIO)?)?|CONCEPTO|SERV)|CODIGO SAT|CLAVE PRODSERV|PROD SERV|SAT CODE)$/],
   ["quantity", /^(?:CANT(?:IDAD)?|CANT SOLICITADA|QTY|QUANTITY|PIEZAS|PZAS|PZS|NO PIEZAS|UNIDADES SOLICITADAS)$/],
   ["unit", /^(?:(?:CLAVE )?UNIDAD(?: DE MEDIDA)?|U ?M|UDM|UOM|UNIT|MEDIDA|UNID)$/],
   ["unitPrice", /^(?:PRECIO(?: UNITARIO| UNIT| U| POR UNIDAD)?|P ?U|P UNIT(?:ARIO)?|V(?:ALOR)? UNIT(?:ARIO)?|COSTO(?: UNITARIO| UNIT| U)?|UNIT PRICE|PRICE|UNIT COST|RATE)$/],
@@ -254,18 +254,23 @@ function detectHeader(rows: string[][]): Header | null {
 const SAT_CODE = /^\d{8}$/;
 const UNIT_CODE = /^[A-Z0-9]{2,3}$/;
 
-function itemsFromGrid(rows: string[][], header: Header): OcCandidateItem[] {
+function itemsFromGrid(rows: string[][], header: Header, preserveGridValues = false): OcCandidateItem[] {
   const { columns } = header;
   const items: OcCandidateItem[] = [];
-  const headerSignature = rows[header.index].map(normalizeOcLabel).join("|");
+  const headerRow = rows[header.index].map(normalizeOcLabel);
+  const headerSignature = headerRow.join("|");
+  const identifierColumn = headerRow.findIndex((label) => /^(?:NO DE IDENTIFICACION|IDENTIFICADOR|SKU|ITEM NO|PART NUMBER)$/.test(label));
+  const rateColumn = headerRow.findIndex((label) => /^(?:TASA IVA|IVA %|% IVA|TAX RATE|VAT RATE)$/.test(label));
   for (const row of rows.slice(header.index + 1)) {
     // Multi-page exports repeat the header row and page markers.
     if (row.map(normalizeOcLabel).join("|") === headerSignature || isPageNoise(row)) continue;
     if (isTotalsRow(row)) continue;
     const get = (role: Role) => columns[role] === undefined ? "" : cellText(row[columns[role]!]);
-    const description = get("description").slice(0, 1000);
-    const amount = parseLocaleAmount(get("amount"));
-    const unitPrice = parseLocaleAmount(get("unitPrice"));
+    const description = preserveGridValues ? String(row[columns.description!] ?? "").trim() : get("description").slice(0, 1000);
+    const amountRaw = get("amount");
+    const unitPriceRaw = get("unitPrice");
+    const amount = parseLocaleAmount(amountRaw);
+    const unitPrice = parseLocaleAmount(unitPriceRaw);
     const quantityRaw = get("quantity");
     const quantity = quantityRaw ? parseLocaleAmount(quantityRaw) : (amount !== null || unitPrice !== null ? 1 : null);
     // A row is a line only when it carries a description and some pricing.
@@ -273,10 +278,30 @@ function itemsFromGrid(rows: string[][], header: Header): OcCandidateItem[] {
     if (!description && !(quantity && quantity > 0)) continue;
     if (description && amount === null && unitPrice === null && !(quantity && quantity > 0)) continue;
     const code = get("code");
-    const productCode = SAT_CODE.test(code) ? code : String(row.map(cellText).find(cell => SAT_CODE.test(cell)) || "");
-    const unitRaw = get("unit").toUpperCase();
-    const unit = UNIT_CODE.test(unitRaw) ? unitRaw : unitRaw.slice(0, 20);
-    items.push(completeItem({ quantity: quantity ?? 0, unit, productCode, description, unitPrice, amount }));
+    const unitRaw = get("unit");
+    const item = { quantity: quantity ?? 0, description, unitPrice, amount };
+    if (preserveGridValues) {
+      if ((amountRaw && amount === null) || (unitPriceRaw && unitPrice === null) ||
+          (columns.quantity !== undefined && !quantityRaw)) {
+        items.push({ ...item, unit: "", productCode: "", amount: null });
+        continue;
+      }
+      const codeInUnitColumn = unitRaw.match(/^\d{8}\b/)?.[0];
+      const codeInCodeColumn = code.match(/^\d{8}\b/)?.[0];
+      items.push(completeItem({
+        ...item,
+        unit: codeInUnitColumn && !codeInCodeColumn ? code : unitRaw,
+        productCode: codeInCodeColumn || codeInUnitColumn || "",
+        identifier: cellText(row[identifierColumn]),
+        taxRate: cellText(row[rateColumn]),
+      }));
+    } else {
+      items.push(completeItem({
+        ...item,
+        unit: unitRaw.toUpperCase().slice(0, 20),
+        productCode: SAT_CODE.test(code) ? code : String(row.map(cellText).find(cell => SAT_CODE.test(cell)) || ""),
+      }));
+    }
   }
   return items;
 }
@@ -416,16 +441,22 @@ export function validateOcCandidate(input: OcCandidate, context: OcValidationCon
 // ---- Entry points ----------------------------------------------------------
 
 /** Tolerant recognition over grid rows (XLSX sheets or CSV). */
-export function recognizeOcFromRows(rows: string[][], format: OcSourceFormat, context: OcValidationContext = {}): OcRecognitionResult {
-  const clean = rows.map(row => (row || []).map(cellText)).filter(row => row.some(Boolean));
+export function recognizeOcFromRows(
+  rows: string[][],
+  format: OcSourceFormat,
+  context: OcValidationContext = {},
+  { preserveGridValues = false } = {},
+): OcRecognitionResult {
+  const clean = rows.map(row => (row || []).map(preserveGridValues ? (value) => String(value ?? "").trim() : cellText))
+    .filter(row => row.some(Boolean));
   const header = detectHeader(clean);
   const baseIssues: string[] = [];
-  let items = header ? itemsFromGrid(clean, header) : [];
-  if (!header || !items.length) {
+  let items = header ? itemsFromGrid(clean, header, preserveGridValues) : [];
+  if (!preserveGridValues && (!header || !items.length)) {
     const textItems = itemsFromTextLines(clean.map(row => row.filter(Boolean).join(" ")));
     if (textItems.length) { items = textItems; baseIssues.push("TEXT_LINE_ITEMS"); }
-    if (!header) baseIssues.push("TABLE_HEADER_NOT_FOUND");
   }
+  if (!header) baseIssues.push("TABLE_HEADER_NOT_FOUND");
   return finish(clean, items, format, "TOLERANT", context, baseIssues);
 }
 

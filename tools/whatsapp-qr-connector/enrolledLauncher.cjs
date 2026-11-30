@@ -17,9 +17,10 @@ function loadConfig(file, readFile = fs.readFileSync) {
   if (raw.executablePath !== undefined && (typeof raw.executablePath !== "string" || !path.isAbsolute(raw.executablePath))) throw Error("CONFIG_ABSOLUTE_PATH_REQUIRED:executablePath");
   if (raw.captureGroups !== undefined && typeof raw.captureGroups !== "boolean") throw Error("CONFIG_CAPTURE_GROUPS_BOOLEAN");
   if (raw.sendDocuments !== undefined && typeof raw.sendDocuments !== "boolean") throw Error("CONFIG_SEND_DOCUMENTS_BOOLEAN");
+  if (raw.voiceModelPath !== undefined && (typeof raw.voiceModelPath !== "string" || !path.isAbsolute(raw.voiceModelPath))) throw Error("CONFIG_ABSOLUTE_PATH_REQUIRED:voiceModelPath");
   const policyModule = raw.policyModule ? path.resolve(raw.policyModule) : path.resolve(__dirname, "../../functions/lib/modules/documentDelivery/whatsappConnectorPolicy.js");
   return { baseUrl: raw.baseUrl, pythonPath: raw.pythonPath, vaultPath: raw.vaultPath, sessionRoot: raw.sessionRoot,
-    executablePath: raw.executablePath, webVersion: typeof raw.webVersion === "string" ? raw.webVersion : undefined, webVersionCachePath: typeof raw.webVersionCachePath === "string" ? raw.webVersionCachePath : undefined, captureGroups: raw.captureGroups === true, sendDocuments: raw.sendDocuments === true, policyModule };
+    voiceModelPath: raw.voiceModelPath, executablePath: raw.executablePath, webVersion: typeof raw.webVersion === "string" ? raw.webVersion : undefined, webVersionCachePath: typeof raw.webVersionCachePath === "string" ? raw.webVersionCachePath : undefined, captureGroups: raw.captureGroups === true, sendDocuments: raw.sendDocuments === true, policyModule };
 }
 
 function argument(argv, name) {
@@ -55,7 +56,7 @@ async function main(argv) {
   const { startExplicitly } = require("./enrolledConnector.cjs");
   const runtime = await loadWorkerRuntime(options);
   fs.mkdirSync(config.sessionRoot, { recursive: true });
-  await startExplicitly({ ...runtime, sessionRoot: config.sessionRoot, executablePath: config.executablePath, webVersion: config.webVersion, webVersionCachePath: config.webVersionCachePath, policyModule: config.policyModule, captureGroups: config.captureGroups, sendDocuments: config.sendDocuments,
+  await startExplicitly({ ...runtime, voiceModelPath: config.voiceModelPath, sessionRoot: config.sessionRoot, executablePath: config.executablePath, webVersion: config.webVersion, webVersionCachePath: config.webVersionCachePath, policyModule: config.policyModule, captureGroups: config.captureGroups, sendDocuments: config.sendDocuments,
     // The connector stopped working: exit so the supervisor (run-pay0-whatsapp-enrolled.ps1) relaunches it.
     onStopped: reason => { console.error(JSON.stringify({ status: "STOPPED", code: reason })); process.exit(RESTART_EXIT_CODE); } });
   console.log(JSON.stringify({ status: "RUNNING", bindingId: runtime.binding.id, captureGroups: config.captureGroups, sendDocuments: config.sendDocuments }));

@@ -61,13 +61,33 @@ async function main() {
   check(parsed.amount === 1000.5 && receiptRegistrationReasons(parsed, operation).length === 0, 'Confirmed explicit receipt eligible');
   for (const [replace, expected] of [['$1,000', 1000], ['$1.000,50', 1000.5], ['$1,000.50', 1000.5], ['$100', 100]])
     check(parseReceiptText(body.replace('$1,000.50', replace)).amount === expected, 'Thousand and decimal formats retain magnitude');
-  const mexicanDate = parseReceiptText(body.replace('2026-09-27', '04/05/2026'));
-  check(mexicanDate.date === '2026-05-04' && mexicanDate.dateVerified === true && !receiptRegistrationReasons(mexicanDate, operation).includes('DATE_REQUIRES_REVIEW'), 'Mexican day/month date accepted without extra confirmation');
+  const ambiguousDate = parseReceiptText(body.replace('2026-09-27', '04/05/2026'));
+  check(ambiguousDate.date === '2026-05-04' && ambiguousDate.dateVerified === false && receiptRegistrationReasons(ambiguousDate, operation, '2026-11-29').length === 0, 'Ambiguous generic date keeps its evidence and accepts the upload date');
+  const operationDate = parseReceiptText(body.replace('Fecha: 2026-09-27', 'Fecha de operación: 04/05/2026'));
+  check(operationDate.date === '2026-05-04' && operationDate.dateVerified === true && receiptRegistrationReasons(operationDate, operation).length === 0, 'Explicit operation date uses Mexican day/month order');
+  const uploadedAt = new Date('2026-11-30T03:00:00Z');
+  const missingDate = parseReceiptText(body.replace('Fecha: 2026-09-27\n', ''));
+  const withoutDate = { db, actor: actors[0], receipt: missingDate, contentSha256: `${sha}-upload-date`, operationTypeKey: operation };
+  const byUpload = await identifyParsedReceipt({ ...withoutDate, uploadedAt });
+  check(missingDate.date === '' && missingDate.dateVerified === false && byUpload.status === 'READY' &&
+    byUpload.uploadDateFallback === '2026-11-29' && byUpload.createPayload.fechaPago === '2026-11-29' &&
+    byUpload.createPayload.receiptSemantic.paymentDateSource === 'RECEIPT_UPLOAD_DATE', 'Missing date uses Mexico City upload day without changing bank evidence');
+  const dateRetry = await identifyParsedReceipt({ ...withoutDate, uploadedAt: new Date('2026-12-01T16:00:00Z') });
+  check(dateRetry.createPayload.fechaPago === '2026-11-29', 'Revalidation preserves the first upload day');
+  const manualDate = await identifyParsedReceipt({ ...withoutDate, receipt: { ...missingDate, date: '2026-11-28', dateVerified: true } });
+  check(manualDate.createPayload.fechaPago === '2026-11-28' && !manualDate.uploadDateFallback, 'Confirmed date overrides the upload date');
+  for (const [label, receipt] of [['ambiguous', ambiguousDate], ['invalid', parseReceiptText(body.replace('2026-09-27', '2026-02-31'))],
+    ['conflicting', parseReceiptText(body.replace('Fecha: 2026-09-27', 'Fecha de operación: 2026-09-27\nFecha de operación: 2026-09-28'))]]) {
+    const result = await identifyParsedReceipt({ ...withoutDate, receipt, contentSha256: `${sha}-${label}-upload`, uploadedAt });
+    check(result.status === 'READY' && result.uploadDateFallback === '2026-11-29' &&
+      result.createPayload.fechaPago === '2026-11-29' &&
+      result.createPayload.receiptSemantic.paymentDateSource === 'RECEIPT_UPLOAD_DATE', `${label} date uses the upload day`);
+  }
   for (const [text, reason] of [
     [body.replace('Monto: $1,000.50', 'Saldo disponible: $9,999.00'), 'INVALID_AMOUNT'],
     [body.replace('Monto: $1,000.50', 'Monto: $100\nMonto: $200'), 'INVALID_AMOUNT'],
     [body.replace('$1,000.50', '$1,00.50'), 'INVALID_AMOUNT'],
-    [body.replace('Fecha: 2026-09-27', 'Fecha de operacion: 2026-09-27') + '\nFecha de operacion: 2026-09-28', 'DATE_REQUIRES_REVIEW'],
+    [body.replace('Fecha: 2026-09-27', 'Fecha de operacion: 2026-09-27') + '\nFecha de operacion: 2026-09-28', 'MISSING_DATE'],
     [body.replace('2026-09-27', '2026-02-31'), 'MISSING_DATE'],
     [body + '\nRFC ordenante: GHI030303EF3', 'CONFLICTING_RFC'],
   ]) check(receiptRegistrationReasons(parseReceiptText(text), operation).includes(reason), reason);

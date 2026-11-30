@@ -33,8 +33,8 @@ const dispersion=extract('dispersionHttpCreateCore.ts','runIqCreateDispersionHtt
 const input={apiOrigin:'https://fake.invalid',username:'u',password:'p',associatedName:'P',clientName:'C',companyName:'Co',invoiceType:'PUE',amount:10,comments:'marker',orderFilePath:'fake',orderFileName:'fake.pdf',authorizeBeforePost:async()=>{authChecks++;},item:{associatedName:'P',clientIqId:'1',currency:'MXN',operationTypeKey:'TRANSFERENCIA',beneficiaryCandidates:['B'],clientCandidates:['C'],expectedDestinationLast4:'1234',percentageLabel:'1%',amount:10}};
 class HttpsError extends Error{constructor(code,message){super(message);this.code=code;}}
 let savedStatus='';
-const db={collection:name=>({doc:id=>({kind:name,id})}),runTransaction:fn=>fn({get:async ref=>({exists:true,data:()=>ref.kind==='solicitud'?{}:ref.kind==='leg'?{iqCreationStatus:savedStatus}:{status:savedStatus}})})};
-const reserveInvoice=extract('solicitudCreationCallables.ts','reserveIqCreation',{db,asRecord:x=>x||{},cleanText:clean,HttpsError});
+const db={collection:name=>({doc:id=>({kind:name,id})}),runTransaction:fn=>fn({get:async ref=>({exists:true,get:field=>field==='active' && ref.kind==='uploads',data:()=>ref.kind==='solicitud'?{}:ref.kind==='leg'?{iqCreationStatus:savedStatus}:{status:savedStatus}})})};
+const reserveInvoice=extract('solicitudCreationCallables.ts','reserveIqCreation',{db,asRecord:x=>x||{},cleanText:clean,HttpsError,requiresOcIqReview:()=>false});
 const reserveDispersion=extract('dispersionCreationCallables.ts','reserveLeg',{db,record:x=>x||{},clean,upper:x=>clean(x).toUpperCase(),HttpsError});
 // Execute the actual manual consumer's final classification block.
 const consumer=fs.readFileSync(base+'solicitudCreationCallables.ts','utf8');
@@ -44,7 +44,7 @@ assert(start>0&&end>start);
 const classify=new Function('outcome','iqId','submitClicked','executionError',`let finalStatus,event,retryBlocked;${consumer.slice(start,end)}return {finalStatus,retryBlocked};`);
 async function replayGuard(kind,result){
  savedStatus=kind==='invoice'?classify(result.outcome,result.iqId,result.submitClicked,null).finalStatus:result.outcome;
- const claim=()=>kind==='invoice'?reserveInvoice({solicitudId:'s',solicitudRef:{kind:'solicitud'}}):reserveDispersion({kind:'leg'},'f',{},'profile');
+ const claim=()=>kind==='invoice'?reserveInvoice({solicitudId:'s',orderUploadId:'source',solicitudRef:{kind:'solicitud'}}):reserveDispersion({kind:'leg'},'f',{},'profile');
  await assert.rejects(claim(),error=>error.code==='failed-precondition');
 }
 (async()=>{

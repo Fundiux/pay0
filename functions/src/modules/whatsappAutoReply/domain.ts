@@ -117,7 +117,7 @@ export function statusSubject(body: string): StatusSubject {
 export type MessageKind = "GREETING" | "STATUS_INQUIRY" | "QUESTION" | "OTHER";
 
 export function classifyMessage(body: string): MessageKind {
-  const text = normalize(body);
+  const text = normalize(body).replace(/^hugo[ ?]+/, "").trim();
   if (!text) return "OTHER";
   // A thank-you that mentions the request ("gracias, ya quedo la factura") is not a question.
   if (/\bgracias\b/.test(text) && !text.includes("?") && !/\b(me|nos) (puede|pueden|podria|podrian|podrias|ayuda|ayudan|apoya|apoyan|confirma|confirman)\b|\burge\b/.test(text)) return "OTHER";

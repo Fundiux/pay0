@@ -1,5 +1,6 @@
 "use client";
 
+import { OC_IQ_REVIEW_MESSAGE, requiresOcIqReview } from "../../functions/src/modules/solicitudDocuments/ocIqReview";
 import { formatDateTime24 } from "@/lib/dateTime";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -108,6 +109,11 @@ export default function DocsModal(props: {
   const signatureHasInkRef = useRef(false);
 
   const solicitudId = solicitud?.id;
+  const ocInReview = requiresOcIqReview(solicitud || {});
+  useEffect(() => {
+    if (open && ocInReview) setDocumentType("ORDEN_COMPRA");
+  }, [open, solicitudId, ocInReview]);
+
   const solicitudRootId = String(solicitud?.rootId || "").trim();
 
   async function handleGenerateQuotation() {
@@ -649,6 +655,7 @@ const downloadDoc = async (doc: UploadRow) => {
           </div>
 
           <div>
+            {ocInReview && <p className="mb-2 text-xs text-red-300">{OC_IQ_REVIEW_MESSAGE}</p>}
             <label className="mb-1 block text-[10px] uppercase tracking-widest text-slate-400">
               Tipo documento
             </label>
@@ -709,7 +716,7 @@ const downloadDoc = async (doc: UploadRow) => {
             <div className="flex-1">
               <div className="text-[11px] font-semibold text-white">Seleccionar archivo</div>
               <div className="text-[10px] text-slate-500">
-                Max 1 MB. Si subes el mismo tipo, reemplaza la version activa anterior.
+                {documentType === "ORDEN_COMPRA" ? "Se adjunta la copia ligera de la OC." : "Máximo 1 MB."} Si subes el mismo tipo, reemplaza la versión activa anterior.
               </div>
             </div>
             <input

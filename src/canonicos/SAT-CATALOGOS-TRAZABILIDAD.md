@@ -328,6 +328,18 @@ SAT_CLASSIFICATION_REVIEW_REQUIRED
 
 PAY0 nunca debe ampliar automáticamente el catálogo autorizado de una empresa.
 
+Para completar una partida de OC sin clave, PAY0 usa la clase del SAT cuando los
+conceptos reconocidos pertenecen a la misma clase y cubren la descripción de la
+partida. La clave de clase conserva los primeros seis dígitos y termina en
+`00`. La clave y su unidad deben constar en el catálogo autorizado de la emisora
+y validarse con el catálogo SAT.
+
+Cuando la clase SAT no aplica, PAY0 usa automáticamente el respaldo de la
+familia identificada. La emisora lo designa marcando `CONCEPTO_GENERAL_OC` con
+`Sí` en una fila autorizada por familia y tipo. La columna opcional `TERMINOS_OC`
+admite variantes de descripción separadas por `|`. Si no se identifica una
+familia única con respaldo autorizado, la partida queda para revisión.
+
 ## Motor fiscal backend único
 
 Las reglas fiscales deben vivir en un servicio backend único consumido por:

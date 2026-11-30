@@ -71,7 +71,8 @@ const receiptKeys: Record<CorrectableReceiptField, string> = {
 
 /** Apply only the durable human overlay. Original OCR evidence remains immutable. */
 export function applyReceiptCorrections(receiptInput: Record<string, any>, semanticInput: Record<string, any>, corrections: Record<string, any> = {}) {
-  const receipt = { ...receiptInput }, semanticReceipt = { ...semanticInput, fields: { ...semanticInput.fields } };
+  const receipt = { ...receiptInput };
+  const semanticReceipt: Record<string, any> = { ...semanticInput, fields: { ...semanticInput.fields } };
   for (const [from, correction] of Object.entries(corrections).sort((a, b) => (a[1].version || 0) - (b[1].version || 0))) {
     if (!isCorrectableReceiptField(from) || !isCorrectableReceiptField(correction.correctedField)) continue;
     const to = correction.correctedField as CorrectableReceiptField;

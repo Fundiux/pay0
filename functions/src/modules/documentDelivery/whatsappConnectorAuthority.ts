@@ -227,7 +227,7 @@ export class WhatsAppConnectorAuthority {
     // The team's internal group is watched too, but only messages that address Hugo leave the phone and are stored (see inbound).
     const addressedOnlyChats: string[] = [];
     if (internalGroups) for (const doc of internalGroups.docs) { const chatId = String(doc.get("groupChatId") || ""); if (doc.get("rootId") === binding.rootId && chatId.endsWith("@g.us") && !observedChats.includes(chatId)) { observedChats.push(chatId); addressedOnlyChats.push(chatId); } }
-    return { command, observedChats, previousReadyAtMs, ...(addressedOnlyChats.length ? { addressedOnlyChats } : {}) };
+    return { command, observedChats, previousReadyAtMs, ...(agentId === "hugo" ? { voiceNotesAllowed: true } : {}), ...(addressedOnlyChats.length ? { addressedOnlyChats } : {}) };
   }
   private async command(tx: any, binding: Binding, commandId: unknown, type: string) {
     const ref = this.db.doc(`whatsappQrConnectorCommands/${id(commandId)}`), command = (await tx.get(ref)).data();

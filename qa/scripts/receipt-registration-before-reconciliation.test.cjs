@@ -5,7 +5,7 @@ function load(file,deps={}){const exports={};const source=ts.transpileModule(fs.
 const domain=load('functions/src/modules/pagos/receiptIdentificationDomain.ts');
 class HttpsError extends Error{constructor(code,message){super(message);this.code=code;}}
 const unexpected=()=>{throw Error('UNEXPECTED_IDENTIFICATION_SIDE_EFFECT');};
-const identification=load('functions/src/modules/pagos/receiptIdentification.ts',{'node:crypto':require('node:crypto'),'firebase-admin/firestore':{FieldValue:{serverTimestamp:()=> 'SYNTHETIC_TIME'}},'firebase-functions/v2/https':{HttpsError},'../clientDelegations/access':{requireClientOperationalAccess:unexpected},'./receiptLearning':{getReceiptActorCorrectionState:unexpected},'./receiptIdentificationDomain':domain,'./receiptOperationType':{resolveReceiptOperationType:unexpected}});
+const identification=load('functions/src/modules/pagos/receiptIdentification.ts',{'node:crypto':require('node:crypto'),'firebase-admin/firestore':{FieldValue:{serverTimestamp:()=> 'SYNTHETIC_TIME',increment:value=>value}},'firebase-functions/v2/https':{HttpsError},'../clientDelegations/access':{requireClientOperationalAccess:async()=>{}},'../clients/mergeDomain':{isMergedClient:()=>false,mergedIntoOf:unexpected,resolveCanonicalClientId:id=>id},'../paymentApplications/complementPolicy':{dayMexico:load('functions/src/modules/paymentApplications/complementPolicy.ts', { crypto: require('node:crypto'), 'fast-xml-parser': {}, '../../utils/solicitudCancellationState': {} }).dayMexico},'./receiptLearning':{getReceiptActorCorrectionState:unexpected},'./receiptIdentificationDomain':domain,'./receiptOperationType':{resolveReceiptOperationType:async({operationTypeKey})=>({key:operationTypeKey})}});
 const body=amount=>['Transferencia SPEI MXN','Ordenante: Cliente Demo','Beneficiario: Empresa Demo',amount,'Fecha de operación: 2026-10-16','Referencia: DEMO1234','Estado: Pendiente'].join('\n');
 
 for (const label of ['Saldo total', 'Comisión total']) test(label+' cannot match the generic total amount label', () => {
@@ -32,7 +32,7 @@ test('transfer amount stays distinct from balance, commission and tax',()=>{
 test('invalid amount and remaining registration requirements are still enforced',()=>{
   const receipt=reader.parse(body('Monto: $100.00'));
   for(const amount of [0,-1,NaN,Infinity,undefined,null])assert(domain.receiptRegistrationReasons({...receipt,amount},'OP_DEMO').includes('INVALID_AMOUNT'));
-  for(const [patch,reason] of [[{dateVerified:false},'DATE_REQUIRES_REVIEW'],[{date:'2026-02-31'},'MISSING_DATE'],[{currency:'JPY'},'UNSUPPORTED_CURRENCY'],[{identityConflict:true},'CONFLICTING_RFC']])assert(domain.receiptRegistrationReasons({...receipt,...patch},'OP_DEMO').includes(reason));
+  for(const [patch,reason] of [[{dateVerified:false},'MISSING_DATE'],[{date:'2026-02-31'},'MISSING_DATE'],[{currency:'JPY'},'UNSUPPORTED_CURRENCY'],[{identityConflict:true},'CONFLICTING_RFC']])assert(domain.receiptRegistrationReasons({...receipt,...patch},'OP_DEMO').includes(reason));
   assert(domain.receiptRegistrationReasons(receipt,'').includes('MISSING_OPERATION_TYPE'));
 });
 test('an unreadable receipt registers as MXN and its payment form waits for reconciliation',()=>{
@@ -53,4 +53,46 @@ test('receipt registration acknowledgment never asserts bank reconciliation or e
   const patch=identification.receiptRegisteredPatch('synthetic-payment');
   assert.equal(patch.status,'REGISTERED');assert.equal(patch.stage,'REGISTERED_AWAITING_RECEIPT');
   for(const key of ['conciliado','executionConfirmed','amountVerified','balance','saldo'])assert.equal(Object.hasOwn(patch,key),false);
+});
+
+test('identification chooses the verified receipt date or the first Mexico City upload day', async () => {
+  const actor = { uid: 'operator', rootId: 'root-demo', role: 'superadmin' };
+  const rootId = actor.rootId;
+  const documents = new Map([
+    ['clients/client', { rootId, name: 'Cliente Demo' }],
+    ['companies/company', { rootId, despachoId: 'dispatch', name: 'Empresa Demo' }],
+    ['despachos/dispatch', { rootId }],
+  ]);
+  const snapshot = path => ({ exists: documents.has(path), id: path.split('/').pop(),
+    data: () => documents.get(path), get: key => documents.get(path)?.[key] });
+  const db = {
+    doc: path => ({ path, get: async () => snapshot(path) }),
+    collection: name => ({ where: () => ({ limit: () => ({ get: async () => {
+      const docs = [...documents.keys()].filter(path => path.startsWith(name + '/')).map(snapshot);
+      return { docs, size: docs.length };
+    } }) }) }),
+    runTransaction: work => work({
+      get: ref => ref.get(),
+      set: (ref, value) => documents.set(ref.path, { ...documents.get(ref.path), ...value }),
+    }),
+  };
+  const valid = body('Monto: 100.00');
+  const input = { db, actor, operationTypeKey: 'OP_DEMO', uploadedAt: new Date('2026-11-30T03:00:00Z') };
+  const verified = await identification.identifyParsedReceipt({ ...input, contentSha256: 'verified', receipt: reader.parse(valid) });
+  assert.equal(verified.status, 'READY');
+  assert.equal(verified.createPayload.fechaPago, '2026-10-16');
+  assert.equal(verified.uploadDateFallback, undefined);
+  for (const dateLine of ['', 'Fecha: 04/05/2026', 'Fecha: 2026-02-31', 'Fecha de operación: 2026-10-16\nFecha de operación: 2026-10-17']) {
+    const receipt = reader.parse(valid.replace('Fecha de operación: 2026-10-16', dateLine));
+    const attempt = { ...input, receipt, contentSha256: dateLine };
+    const detected = await identification.identifyParsedReceipt(attempt);
+    assert.equal(receipt.dateVerified, false);
+    assert.equal(detected.status, 'READY');
+    assert.deepEqual(detected.reasons, []);
+    assert.equal(detected.createPayload.fechaPago, '2026-11-29');
+    assert.equal(detected.uploadDateFallback, '2026-11-29');
+    assert.equal(detected.createPayload.receiptSemantic.paymentDateSource, 'RECEIPT_UPLOAD_DATE');
+    const retry = await identification.identifyParsedReceipt({ ...attempt, uploadedAt: new Date('2026-12-01T18:00:00Z') });
+    assert.equal(retry.createPayload.fechaPago, detected.createPayload.fechaPago);
+  }
 });

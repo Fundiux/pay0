@@ -1049,10 +1049,6 @@ export default function PagosPage({ matCreateOnly = false, onMatClose }: { matCr
       missing.push("monto");
     }
 
-    if (!String(parsed.date || "").trim()) {
-      missing.push("fecha");
-    }
-
     return missing;
   }
 
@@ -2965,6 +2961,9 @@ export default function PagosPage({ matCreateOnly = false, onMatClose }: { matCr
                           <div className="mt-1 text-[10px] uppercase tracking-wide text-slate-500">
                             {getReceiptBatchStatusLabel(item)}
                           </div>
+                          {parsed.identification?.uploadDateFallback && <div className="mt-1 text-xs text-amber-200">
+                            Fecha asignada por carga · {parsed.identification.uploadDateFallback}
+                          </div>}
 
                           {(item.status === "READY" || (item.status === "DUPLICATE" && receiptCanReviewRegisteredIdentity(parsed.identification))) && (
                             <div className="mt-3 grid grid-cols-1 gap-2 text-[11px] text-slate-300 md:grid-cols-3">

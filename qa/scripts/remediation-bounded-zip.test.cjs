@@ -102,6 +102,21 @@ test('ordinary catalog headers, fiscal values and shared strings retain output c
   assert.equal(results.length, 1); assert.equal(results[0].productCode, values[0]); assert.equal(results[0].unitCode, 'E48'); assert.equal(results[0].commercialDescription, 'Servicio comercial');
   assert.equal(results[0].satDescription, 'Servicio SAT');
 });
+test('issuer catalog reads optional general concepts and rejects unauthorized or duplicate fallbacks', async () => {
+  const names = ['REQUIRED_HEADERS', 'ALLOWED_STATUS', 'MAX_CATALOG_ROWS', 'text', 'normalizedHeader', 'decodeXml', 'xmlText', 'columnNumber', 'readCellValue', 'parseCompanyInvoiceCatalogWorkbook'];
+  const parser = load('functions/src/modules/facturama/companyCatalog.ts', { ...helper, HttpsError }, names);
+  const headers = [...parser.REQUIRED_HEADERS, 'CONCEPTO_GENERAL_OC', 'TERMINOS_OC'];
+  const values = ['81112100', 'Servicio SAT', 'SERVICIO', 'E48', 'Servicio', 'Apoyo general', 'Familia', 'Actividad', 'Objeto', 'NO', 'AUTORIZADO', 'Sí', 'obra civil | concreto'];
+  const row = (values, n) => `<row r="${n}">${values.map((value, i) => `<c r="${String.fromCharCode(65 + i)}${n}" t="inlineStr"><is><t>${value}</t></is></c>`).join('')}</row>`;
+  const workbook = rows => pack([['xl/worksheets/sheet1.xml', `<worksheet><sheetData>${row(headers, 4)}${rows.map((values, index) => row(values, 5 + index)).join('')}</sheetData></worksheet>`]]);
+  const [entry] = await parser.parseCompanyInvoiceCatalogWorkbook(await workbook([values]));
+  assert.equal(entry.ocGeneralFallback, true);
+  assert.deepEqual(entry.ocDescriptionTerms, ['obra civil', 'concreto']);
+  const restricted = [...values];
+  restricted[10] = 'CONDICIONADO';
+  await assert.rejects(parser.parseCompanyInvoiceCatalogWorkbook(await workbook([restricted])), /autorizado y ser único/);
+  await assert.rejects(parser.parseCompanyInvoiceCatalogWorkbook(await workbook([values, ['81112101', ...values.slice(1)]])), /autorizado y ser único/);
+});
 test('checked-in canonical catalog remains readable under bounded parser', async () => {
   const names = ['REQUIRED_HEADERS', 'ALLOWED_STATUS', 'MAX_CATALOG_ROWS', 'text', 'normalizedHeader', 'decodeXml', 'xmlText', 'columnNumber', 'readCellValue', 'parseCompanyInvoiceCatalogWorkbook'];
   const parser = load('functions/src/modules/facturama/companyCatalog.ts', { ...helper, HttpsError }, names);
@@ -110,8 +125,96 @@ test('checked-in canonical catalog remains readable under bounded parser', async
   assert.ok(entries.length > 0 && entries.length <= 500);
   assert.ok(entries.every(entry => /^\d{8}$/.test(entry.productCode) && entry.commercialDescription));
 });
+test('OC classifies each line against its issuer catalog and holds unverified lines', async () => {
+  const { matchOcSatLine } = load('functions/src/modules/facturama/ocSatClassification.ts');
+  const company = { rootId: 'root-qa', rfc: 'AAA010101AAA' };
+  const entry = {
+    productCode: '81112100', unitCode: 'E48', unit: 'Servicio',
+    satDescription: 'Servicios de Internet', commercialDescription: 'Conexión a Internet', status: 'AUTORIZADO',
+  };
+  const catalog = { rootId: company.rootId, companyRfc: company.rfc, status: 'ACTIVE', version: 'v1', sourceSha256: 'a'.repeat(64), entries: [entry] };
+  let lookups = 0;
+  let verified = true;
+  const db = {
+    doc: path => path,
+    getAll: async (...paths) => paths.map(path => ({ data: () => path.startsWith('companies/') ? company : catalog })),
+  };
+  const { classifyOcCompanySatLines } = load('functions/src/modules/facturama/companyCatalog.ts', {
+    db, matchOcSatLine, getCanonicalCatalogAttestation: () => null, canonicalSatPairExists: () => false,
+    lookupGlobalSatConcept: async () => { lookups++; return verified ? { product: {}, unit: {} } : {}; },
+  }, ['ACTIVE_STATUS', 'MAX_CATALOG_ROWS', 'text', 'classifyOcCompanySatLines']);
+  const line = { productCode: '', unit: '', description: ' conexión  a internet ' };
+  const input = { rootId: company.rootId, companyId: 'emisor-qa', lines: [line, { ...line, productCode: entry.productCode, unit: 'Servicio' }] };
+  const result = await classifyOcCompanySatLines(input);
+  assert.equal(result.status, 'CLASSIFIED');
+  assert.equal(result.version, catalog.version);
+  assert.deepEqual(result.lines, [
+    { line: 1, productCode: '81112100', unitCode: 'E48', method: 'EXACT_CATALOG_DESCRIPTION' },
+    { line: 2, productCode: '81112100', unitCode: 'E48', method: 'EXPLICIT_CODE' },
+  ]);
+  assert.equal(lookups, 1);
+  assert.equal((await classifyOcCompanySatLines({ ...input, rootId: 'otro-root' })).reason, 'OC_SAT_COMPANY_UNKNOWN');
+  assert.equal((await classifyOcCompanySatLines({ ...input, lines: [{ ...line, unit: 'H87' }] })).lines[0].reason, 'OC_SAT_UNIT_CONFLICT');
+  assert.equal((await classifyOcCompanySatLines({ ...input, lines: [{ ...line, description: 'Conexión' }] })).lines[0].reason, 'OC_SAT_MATCH_NOT_FOUND');
+  verified = false;
+  assert.equal((await classifyOcCompanySatLines(input)).lines[0].reason, 'OC_SAT_PAIR_NOT_VERIFIED');
+  catalog.entries.push({ ...entry, productCode: '81112101', status: 'CONDICIONADO' });
+  assert.equal((await classifyOcCompanySatLines(input)).lines[0].reason, 'OC_SAT_MATCH_AMBIGUOUS');
+  assert.equal(matchOcSatLine({ ...line, productCode: '81112101' }, catalog.entries).reason, 'OC_SAT_MATCH_NOT_AUTHORIZED');
+  assert.equal(matchOcSatLine({ ...line, productCode: '81112102' }, catalog.entries).reason, 'OC_SAT_CODE_DESCRIPTION_CONFLICT');
+});
+
+test('OC automatically uses the authorized family fallback for identifiable work with additional details', () => {
+  const { matchOcSatLine } = load('functions/src/modules/facturama/ocSatClassification.ts');
+  const make = (productCode, commercialDescription, extra = {}) => ({
+    productCode, unitCode: 'E48', unit: 'Servicio', type: 'SERVICIO', family: 'Construcción',
+    status: 'AUTORIZADO', commercialDescription, ...extra,
+  });
+  const general = make('81112000', 'Apoyo para la construcción', {
+    ocGeneralFallback: true, ocDescriptionTerms: ['concreto', 'metal'],
+  });
+  const bar = make('81112101', 'Construcción de barra', { ocDescriptionTerms: ['fabricación de barra'] });
+  const boundary = make('81112102', 'Construcción de perimetraje');
+  const entries = [general, bar, boundary, make('81112103', 'Venta de maquinaria', { family: 'Venta' })];
+  const line = description => ({ productCode: '', unit: '', description });
+  for (const text of ['Construcción de barra de concreto y metal', 'Fabricación de barra en concreto y metal', 'Construccion de barra y construcción de perimetraje', 'Construcción de barra', 'Construcción de barra en aluminio cepillado para mostrador']) {
+    assert.deepEqual(matchOcSatLine(line(text), entries), { entry: general, method: 'GENERAL_CATALOG_FAMILY' }, text);
+  }
+  assert.equal(matchOcSatLine({ ...line('Construcción de barra'), productCode: bar.productCode }, entries).entry, bar);
+  for (const text of ['Construcción de barra de concreto y venta de maquinaria', 'Construcción de barra y fumigación', 'Construcción de barra; fumigación industrial', 'Sin construcción de barra', 'Concreto y metal']) {
+    assert.equal(matchOcSatLine(line(text), entries).reason, 'OC_SAT_MATCH_NOT_FOUND', text);
+  }
+  assert.equal(matchOcSatLine(line('Construcción de barra de concreto y metal'), [bar, boundary]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+  assert.equal(matchOcSatLine({ ...line('Construcción de barra de concreto y metal'), unit: 'H87' }, entries).reason, 'OC_SAT_UNIT_CONFLICT');
+  assert.equal(matchOcSatLine(line('Construcción de barra de concreto y metal'), [general, { ...bar, status: 'CONDICIONADO' }]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+});
+test('OC derives the six-digit SAT class without a manual flag and keeps issuer authorization', () => {
+  const { matchOcSatLine } = load('functions/src/modules/facturama/ocSatClassification.ts');
+  const entry = (productCode, description, family = '', status = 'AUTORIZADO') => ({
+    productCode, commercialDescription: description, family, status, type: 'PRODUCTO', unitCode: 'H87', unit: 'Pieza',
+  });
+  const parent = entry('10101500', 'Animales de granja');
+  const dog = entry('10101502', 'Perros', 'Una familia comercial');
+  const cat = entry('10101501', 'Gatos', 'Otra familia comercial');
+  const line = (description, productCode = '') => ({ productCode, unit: 'H87', description });
+  assert.deepEqual(matchOcSatLine(line('Perros y gatos'), [parent, dog, cat]), {
+    entry: parent, method: 'GENERAL_SAT_CLASS',
+  });
+  assert.equal(matchOcSatLine(line('Perros'), [parent, dog]).entry, parent);
+  assert.equal(matchOcSatLine(line('Animales de granja'), [parent]).method, 'GENERAL_SAT_CLASS');
+  assert.equal(matchOcSatLine(line('Perros', dog.productCode), [parent, dog]).entry, dog);
+  assert.equal(matchOcSatLine(line('Perros', parent.productCode), [parent, dog]).generalConcept, true);
+  assert.equal(matchOcSatLine(line('Perros y gatos'), [dog, cat]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+  assert.equal(matchOcSatLine(line('Perros y gatos'), [{ ...parent, status: 'CONDICIONADO' }, dog, cat]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+  assert.equal(matchOcSatLine(line('Perros y gatos'), [entry('10100000', 'Grupo más amplio'), dog, cat]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+  assert.equal(matchOcSatLine(line('Perros y peces'), [parent, dog, entry('10101601', 'Peces')]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+  assert.equal(matchOcSatLine(line('Perros y fumigación'), [parent, dog]).reason, 'OC_SAT_MATCH_NOT_FOUND');
+});
 test('OC enforces structure limits and accepts table on later worksheet with self-closing merged cell', async () => {
-  const parser = load('functions/src/modules/solicitudDocuments/service.ts', { ...helper, HttpsError }, ['xmlValue', 'excelColumn', 'parseOcFiscalMetadataBuffer']);
+  const { parseLocaleAmount } = load('functions/src/modules/solicitudDocuments/ocRecognition.ts');
+  const { isOcTemplateHelp } = load('functions/src/utils/ocTemplateText.ts');
+  const parser = load('functions/src/modules/solicitudDocuments/service.ts', { ...helper, HttpsError, parseLocaleAmount, isOcTemplateHelp },
+    ['xmlValue', 'excelColumn', 'parseOcDate', 'parseNewIqTemplateRows', 'parseOcFiscalMetadataBuffer']);
   const cell = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`;
   const xml = `<worksheet><sheetData><row>${cell('A1', 'CANTIDAD')}${cell('B1', 'CLAVE UNIDAD')}${cell('C1', 'CLAVE SAT')}${cell('D1', 'DESCRIPCION')}</row><row>${cell('A2', '2')}${cell('B2', 'E48')}${cell('C2', '81112100')}<c r="D2"/>${cell('E2', 'Servicio sintetico')}</row></sheetData></worksheet>`;
   const result = await parser.parseOcFiscalMetadataBuffer(await pack([['xl/worksheets/sheet1.xml', '<worksheet/>'], ['xl/worksheets/sheet2.xml', xml]]));

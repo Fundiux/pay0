@@ -15,6 +15,7 @@ import { setClientOperationCost } from "@/services/rates";
 import { watchClientById } from "@/services/clients";
 import { watchUserDespachos } from "@/services/despachosAccess";
 import ClientCommissionRulePanel from "@/components/ClientCommissionRulePanel";
+import { equivalentRate, minimumRateForBase } from "../../../../../functions/src/modules/rates/percentBase";
 
 type ClientLite = {
   id: string;
@@ -541,6 +542,13 @@ export default function ClienteCostosPage() {
     }, 0);
   }
 
+  const selectedMinimum = selectedEffectiveRow
+    ? minimumRateForBase(
+        selectedEffectiveRow.inheritedCost, selectedEffectiveRow.pricingMode,
+        selectedEffectiveRow.calculationBaseType, clientCalculationBaseType,
+      )
+    : 0;
+
   async function saveCost(e: FormEvent) {
     e.preventDefault();
     setMsg("");
@@ -567,8 +575,8 @@ export default function ClienteCostosPage() {
       return;
     }
 
-    if (value < selectedEffectiveRow.inheritedCost) {
-      setMsg(`No puede ser menor al costo heredado (${formatCost(selectedEffectiveRow.inheritedCost, selectedEffectiveRow.pricingMode)}).`);
+    if (value < selectedMinimum) {
+      setMsg(`El mínimo para la base seleccionada es ${formatCost(selectedMinimum, selectedEffectiveRow.pricingMode)}.`);
       return;
     }
 
@@ -778,19 +786,18 @@ export default function ClienteCostosPage() {
             {selectedEffectiveRow && (
               <div className="mt-2 space-y-1 text-xs">
                 <div className="text-slate-500">
-                  Minimo permitido:{" "}
-                  {formatCost(
-                    selectedEffectiveRow.inheritedCost,
-                    selectedEffectiveRow.pricingMode,
-                  )}
+                  Mínimo permitido: {formatCost(selectedMinimum, selectedEffectiveRow.pricingMode)}
+                  {selectedEffectiveRow.pricingMode === "PERCENT" && ` sobre ${clientCalculationBaseType.toLowerCase()}`}
                 </div>
                 <div className="font-semibold text-emerald-300">
                   Margen:{" "}
                   {formatCost(
                     Math.max(
                       0,
-                      Number(assignedCost || 0) -
-                        selectedEffectiveRow.inheritedCost,
+                      Number(assignedCost || 0) - equivalentRate(
+                        selectedEffectiveRow.inheritedCost, selectedEffectiveRow.pricingMode,
+                        selectedEffectiveRow.calculationBaseType, clientCalculationBaseType,
+                      ),
                     ),
                     selectedEffectiveRow.pricingMode,
                   )}
@@ -872,8 +879,10 @@ export default function ClienteCostosPage() {
                           ? formatCost(
                               Math.max(
                                 0,
-                                assigned.assignedCost -
-                                  row.inheritedCost,
+                                assigned.assignedCost - equivalentRate(
+                                  row.inheritedCost, row.pricingMode, row.calculationBaseType,
+                                  assigned.calculationBaseType,
+                                ),
                               ),
                               row.pricingMode,
                             )

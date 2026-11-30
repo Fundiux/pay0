@@ -13,7 +13,7 @@ require.extensions[".ts"] = (module, filename) => {
 
 const { resolveOrdenCompraTotalsFromFile } = require("../../src/lib/ordenCompraTotalResolver.ts");
 const { parseOrdenCompraWorkbookFile } = require("../../src/lib/ordenCompraParser.ts");
-const { prepareOrdenCompraAttachment } = require("../../src/lib/prepareOrdenCompraAttachment.ts");
+const { applyOcUploadClassification, prepareOrdenCompraAttachment, prepareOrdenCompraAttachments } = require("../../src/lib/prepareOrdenCompraAttachment.ts");
 
 const uploadLimit = 1024 * 1024;
 
@@ -63,7 +63,19 @@ async function main() {
     N8: "G03 - Gastos en general",
     N9: "PPD - Pago en parcialidades o diferido",
     N10: "99 - Por definir",
+    A7: "Razón Social",
+    H12: "Concepto",
+    N12: "Cantidad",
+    P12: "Precio Unitario",
+    Q12: "Importe",
     H13: "Servicio de prueba",
+    N13: 2,
+    P13: 41,
+    Q13: 82,
+    H14: "Segunda partida de prueba",
+    N14: 1,
+    P14: 18,
+    Q14: 18,
     N27: "MXN",
     O26: "Subtotal",
     Q26: 100,
@@ -100,8 +112,6 @@ async function main() {
   order.getCell("J9").value = { formula: "'CP'!A1", result: "Municipio de prueba" };
   order.getCell("C9").dataValidation = { type: "list", formulae: ["CP!$A$1:$A$10"] };
   order.getCell("N9").dataValidation = { type: "list", formulae: ['"PUE,PPD"'] };
-  order.getCell("H14").value = "Segunda partida de prueba";
-  order.getCell("Q14").value = 18;
   const source = await oversizedWorkbook(workbook);
   const attachment = await prepareOrdenCompraAttachment(source, uploadLimit);
   assert.notEqual(attachment, source);
@@ -126,13 +136,67 @@ async function main() {
   await assert.rejects(prepareOrdenCompraAttachment(await oversizedWorkbook(workbook), uploadLimit), /J9.*resultado guardado/);
   order.getCell("J9").value = null;
   workbook.addWorksheet("Anexo");
-  await assert.rejects(prepareOrdenCompraAttachment(await oversizedWorkbook(workbook), uploadLimit), /hojas adicionales/);
+  await assert.rejects(prepareOrdenCompraAttachment(await oversizedWorkbook(workbook), uploadLimit), /varias hojas visibles/);
   workbook.removeWorksheet(workbook.getWorksheet("Anexo").id);
   workbook.addWorksheet("Anexo oculto", { state: "hidden" });
-  await assert.rejects(prepareOrdenCompraAttachment(await oversizedWorkbook(workbook), uploadLimit), /hojas adicionales/);
-  const legacy = new File([bytes], "orden-previa.xlsx");
-  assert.equal(await prepareOrdenCompraAttachment(legacy, uploadLimit), legacy);
-  console.log("PASS copia ligera, verificación de partidas, validaciones locales y rechazo sin pérdida silenciosa");
+  await assert.rejects(prepareOrdenCompraAttachment(await oversizedWorkbook(workbook), uploadLimit), /hojas ocultas adicionales/);
+  const smallIq = new File([bytes], "orden-iq-pequena.xlsx");
+  assert.notEqual(await prepareOrdenCompraAttachment(smallIq, uploadLimit), smallIq);
+
+  const batch = new ExcelJS.Workbook();
+  const addAlternative = (name, header, items, total) => batch.addWorksheet(name).addRows([
+    ["PO Number", "QA-100"], ["Proveedor", "Proveedor de prueba"], ["Cliente", "Cliente de prueba"],
+    ["RFC del cliente", "XAXX010101000"], ["Método de pago", "PPD"], ["Moneda", "MXN"],
+    header, ...items,
+    ["Subtotal", 100], ["IVA", 16], ["Total", total],
+  ]);
+  const header = ["Clave Unidad", "Clave Concepto", "Concepto", "Cantidad", "Precio Unitario", "Importe"];
+  addAlternative("Anterior", header, [["E48", "72101500", "Mantenimiento", 2, 50, 100]], 116);
+  addAlternative("Otra distribución",
+    ["SKU", "Description", "Qty", "Unit Price", "Amount"],
+    [["12345678", "Revisión general\nDetalle", 1, 100, 100]], 116);
+  addAlternative("Inconsistente", header, [["E48", "72101500", "No cuadra", 2, 70, 100]], 116);
+  const mixed = new File([await batch.xlsx.writeBuffer()], "varias-ordenes.xlsx");
+  const copies = await prepareOrdenCompraAttachments(mixed, uploadLimit);
+  assert.equal(copies.length, 3);
+  assert.match(copies[2].error, /comprobar las partidas/);
+  for (const [index, { attachment, parsed, sheetName }] of copies.slice(0, 2).entries()) {
+    assert.ok(attachment.size < uploadLimit);
+    assert.equal(parsed.total, 116);
+    assert.equal(parsed.proveedorNombre, "Proveedor de prueba");
+    assert.equal(parsed.tipoFactura, "PPD");
+
+    const output = new ExcelJS.Workbook();
+    await output.xlsx.load(await attachment.arrayBuffer());
+    assert.deepEqual(output.worksheets.map((sheet) => sheet.name), [sheetName]);
+    const [onlySheet] = output.worksheets;
+    assert.equal(onlySheet.getCell("H12").value, "Concepto");
+    assert.equal(onlySheet.getCell("Q13").value, 100);
+    assert.equal(onlySheet.getCell("D13").value ?? "", index === 0 ? "72101500" : "");
+    if (index === 1) {
+      assert.equal(onlySheet.getCell("H13").value, "Revisión general\nDetalle");
+      assert.equal(onlySheet.getCell("G13").value, "12345678");
+    }
+  }
+  const classified = await applyOcUploadClassification(attachment, uploadLimit, async lines => {
+    assert.deepEqual(lines.map(line => line.description), ["Servicio de prueba", "Segunda partida de prueba"]);
+    return [{ line: 1, productCode: "81112100", unitCode: "E48", method: "GENERAL_SAT_CLASS" },
+      { line: 2, productCode: "81112101", unitCode: "E48", method: "EXACT_CATALOG_DESCRIPTION" }];
+  });
+  const ready = new ExcelJS.Workbook();
+  await ready.xlsx.load(await classified.arrayBuffer());
+  const readySheet = ready.worksheets[0];
+  assert.equal(readySheet.getCell("D13").value, "81112100");
+  assert.equal(readySheet.getCell("B13").value, "E48");
+  assert.equal(readySheet.getCell("D14").value, null);
+  assert.equal(readySheet.getCell("H13").value, "Servicio de prueba");
+  assert.equal(readySheet.getCell("Q28").result, 116);
+  await applyOcUploadClassification(classified, uploadLimit, async (lines) => {
+    assert.deepEqual(lines.map(line => line.description), ["Segunda partida de prueba"]);
+    return [];
+  });
+  await assert.rejects(prepareOrdenCompraAttachment(new File(["contenido"], "orden.pdf"), uploadLimit), /Excel .xlsx/);
+  console.log("PASS copia ligera con plantilla nueva y anterior, varias hojas, validación de partidas y rechazo de otros formatos");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

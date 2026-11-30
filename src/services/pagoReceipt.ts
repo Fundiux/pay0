@@ -11,6 +11,7 @@ export type ReceiptIdentification = {
   evidence: { client: string[]; company: string[] };
   pagoId: string | null;
   receiptPending?: boolean;
+  uploadDateFallback?: string;
   createPayload: (Parameters<typeof import("./pagos").createPago>[0] & { despachoId: string; empresaNombre: string; operationTypeKey: string; fechaPago: string; moneda: string; notaInicial: string }) | null;
 };
 export type ReceiptIdentityMatch = { id: string; name: string; despachoId?: string; evidence: string[] };

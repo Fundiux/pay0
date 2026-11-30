@@ -49,7 +49,17 @@ type ReceiptData = {
   amountVerified: boolean;
   executionConfirmed: boolean;
   dateVerified: boolean;
+  dateEvidenceMissing: boolean;
 };
+
+function receiptWithEffectiveReview(overlay: ReturnType<typeof applyReceiptCorrections>) {
+  const { receipt, semanticReceipt } = overlay;
+  // Keep the OCR fields as evidence. The registration date is resolved separately.
+  receipt.warnings = (receipt.warnings ?? []).filter((warning: string) =>
+    warning !== "Formato de fecha ambiguo; requiere revisión." && warning !== "Fecha no detectada.");
+  const reviewReasons = (semanticReceipt.reviewReasons ?? []).filter((reason: string) => reason !== "DATE_REQUIRES_REVIEW");
+  return { receipt, semanticReceipt: { ...semanticReceipt, reviewReasons, reviewRequired: reviewReasons.length > 0 } };
+}
 
 async function retrieveReceiptLearningContext(rootId: string, semantic: ReturnType<typeof buildSemanticReceipt>, effectiveSemantic = semantic) {
   try {
@@ -374,7 +384,7 @@ function parseDateValue(value: string): string {
 }
 
 /** Mexican receipts use day/month/year unless the document states otherwise. */
-function resolveReceiptDate(lines: string[], text: string): { raw: string; value: string; verified: boolean } {
+function resolveReceiptDate(lines: string[], text: string): { raw: string; value: string; verified: boolean; evidenceMissing: boolean } {
   const operationLabels = [/^fecha(?:\s+y\s+hora)?\s+(?:de\s+)?(?:la\s+)?(?:operacion|transferencia|pago|ejecucion|movimiento|aplicacion)(?:\s+y\s+hora)?\s*[:\-]?\s*(.+)$/i];
   const genericLabels = [/^fecha\s*(?:\/\s*hora|y\s+hora)?\s*[:\-]\s*(.+)$/i];
   const captureLabels = [/^fecha\s+y\s+hora\s+de\s+captura\s*[:\-]\s*(.+)$/i];
@@ -428,7 +438,8 @@ function resolveReceiptDate(lines: string[], text: string): { raw: string; value
     (operationDateLabeled || nonAmbiguousGenericDate);
   // Do not invent a date or choose between conflicting dates. The original
   // extraction remains visible for review when it cannot be resolved uniquely.
-  return { raw: labelled[0] || candidates[0] || "", value: validDates.length === 1 ? validDates[0] : "", verified };
+  const evidenceMissing = !candidates.some(Boolean) && ![...operation, ...generic, ...capture].some(Boolean) && tokens(text).length === 0;
+  return { raw: labelled[0] || candidates[0] || "", value: validDates.length === 1 ? validDates[0] : "", verified, evidenceMissing };
 }
 
 function parseTimeValue(value: string): string {
@@ -720,7 +731,7 @@ export function parseReceiptText(textRaw: string): ReceiptData {
   const account = sourceAccount;
 
   const warnings: string[] = [];
-  if (!dateVerified) warnings.push("Formato de fecha ambiguo; requiere revisión.");
+  if (!dateVerified && !resolvedDate.evidenceMissing) warnings.push("Formato de fecha ambiguo; requiere revisión.");
   if (identityConflict) warnings.push("RFC de ordenante o beneficiario ambiguo; requiere revisión.");
 
   if (!senderName) warnings.push("Ordenante/proveedor no detectado.");
@@ -760,6 +771,7 @@ export function parseReceiptText(textRaw: string): ReceiptData {
     amountVerified,
     executionConfirmed,
     dateVerified,
+    dateEvidenceMissing: resolvedDate.evidenceMissing,
   };
 }
 
@@ -828,7 +840,9 @@ export const parsePagoReceiptPdf = onCall(
     let semanticReceipt: ReturnType<typeof buildSemanticReceipt>;
     let cacheHit = false;
 
-    if (cached.exists && cached.get("rootId") === rootId && cached.get("readerVersion") === RECEIPT_READER_VERSION && cached.get("processingPolicyVersion") === 4) {
+    const cachedReceipt = cached.get("receipt") as ReceiptData | undefined;
+    if (cached.exists && cached.get("rootId") === rootId && cached.get("readerVersion") === RECEIPT_READER_VERSION && cached.get("processingPolicyVersion") === 4 && cachedReceipt &&
+        (cachedReceipt.date !== "" || typeof cachedReceipt.dateEvidenceMissing === "boolean")) {
       receipt = cached.get("receipt") as ReceiptData;
       semanticReceipt = cached.get("semanticReceipt") as ReturnType<typeof buildSemanticReceipt>;
       textSource = clean(cached.get("textSource"));
@@ -882,7 +896,9 @@ export const parsePagoReceiptPdf = onCall(
     semanticReceipt = buildSemanticReceipt(text, receipt);
     await db.runTransaction(async tx => {
     const existing = await tx.get(analysisRef);
-    if (existing.exists && existing.get("processingPolicyVersion") === 4 && existing.data()?.receipt && existing.data()?.semanticReceipt) return;
+    const existingReceipt = existing.get("receipt") as ReceiptData | undefined;
+    if (existing.exists && existing.get("processingPolicyVersion") === 4 && existingReceipt && existing.get("semanticReceipt") &&
+        (existingReceipt.date !== "" || typeof existingReceipt.dateEvidenceMissing === "boolean")) return;
     // Re-read old extraction policy under the same document identity. Merge only
     // original extraction fields: all actor corrections and versions survive.
     tx.set(analysisRef, {
@@ -896,12 +912,12 @@ export const parsePagoReceiptPdf = onCall(
     const latestAnalysis = await analysisRef.get();
     const actorCorrectionState = getReceiptActorCorrectionState(latestAnalysis.data() || {}, uid);
     const correctionVersion = actorCorrectionState.version;
-    const overlay = applyReceiptCorrections(latestAnalysis.get("receipt") || receipt, latestAnalysis.get("semanticReceipt") || semanticReceipt, actorCorrectionState.corrections);
+    const overlay = receiptWithEffectiveReview(applyReceiptCorrections(latestAnalysis.get("receipt") || receipt, latestAnalysis.get("semanticReceipt") || semanticReceipt, actorCorrectionState.corrections));
     receipt = overlay.receipt as ReceiptData;
     semanticReceipt = overlay.semanticReceipt as ReturnType<typeof buildSemanticReceipt>;
     const identification = await identifyParsedReceipt({ db,
       actor: { uid, rootId, role: getUserRole(user) as "superadmin" | "admin" | "operador" },
-      receipt, contentSha256, operationTypeKey: clean(data.operationTypeKey), analysisId,
+      receipt, contentSha256, operationTypeKey: clean(data.operationTypeKey), analysisId, uploadedAt: new Date(startedAt),
       readerVersion: RECEIPT_READER_VERSION, semanticReceipt, correctionVersion,
       selectedClientId: clean(data.selectedClientId), selectedCompanyId: clean(data.selectedCompanyId),
     });
@@ -985,7 +1001,7 @@ export const correctPagoReceiptSemanticField = onCall(
     const latestAnalysis = await analysisRef.get();
     const actorCorrectionState = getReceiptActorCorrectionState(latestAnalysis.data() || {}, uid);
     const correctionVersion = actorCorrectionState.version;
-    const { receipt, semanticReceipt } = applyReceiptCorrections(latestAnalysis.get("receipt") || {}, latestAnalysis.get("semanticReceipt") || {}, actorCorrectionState.corrections);
+    const { receipt, semanticReceipt } = receiptWithEffectiveReview(applyReceiptCorrections(latestAnalysis.get("receipt") || {}, latestAnalysis.get("semanticReceipt") || {}, actorCorrectionState.corrections));
     const identification = await identifyParsedReceipt({ db,
       actor: { uid, rootId, role: getUserRole(user) as "superadmin" | "admin" | "operador" },
       receipt, semanticReceipt, contentSha256: clean(latestAnalysis.get("contentSha256")), analysisId,

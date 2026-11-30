@@ -1,5 +1,17 @@
 # PAY0 — Tracker de trabajo y continuidad
 
+## Lote pendiente de despliegue — 30 de noviembre de 2026
+
+| Cambio integrado en `main` local | Commit | Despliegue |
+| --- | --- | --- |
+| Fecha automática de comprobantes. Usa el día de la primera carga si la fecha del comprobante no se puede confirmar. | `57e7102de` | Pendiente |
+| Validación del porcentaje mínimo. Compara tasas sobre la misma base, total o subtotal. | `9d16346a5` | Pendiente |
+| Órdenes de compra en Excel ligero de IQ. Las cargas individual y masiva guardan únicamente la copia ligera en el folio. | `f06b68f2e` | Pendiente |
+| Asignación automática de claves SAT por clase o respaldo autorizado por familia. Las órdenes en revisión quedan en rojo y se pueden corregir en el mismo folio antes de enviarlas a IQ. | `654509f0c` | Pendiente |
+| Notas de voz de Hugo en WhatsApp. El conector transcribe localmente las notas dirigidas a Hugo y usa las reglas de respuesta del grupo. | `eed8c4340` | Pendiente. Incluye configurar el modelo local en el conector de Hugo y validar una nota real. |
+
+Los cinco cambios se publicarán y desplegarán juntos después de cerrar los demás puntos acordados. Este lote sigue en local.
+
 Estado vigente: Publicación terminada; verificación funcional parcial. Main está en 4b6fc71, Hosting en d7d8084792e16fb6 (release 1792117557608000) y SSR en ssrpay0system-00594-tag. La corrección de notas no está plenamente verificada: QA reportó refresco continuo incorrecto en Pagos y Solicitudes. La remediación integral no terminó. Por instrucción del usuario, se detiene el trabajo adicional y se conservan dos incidencias separadas sin investigarlas ni corregirlas ahora. Ver [cierre de publicación](docs/remediation/2026-10-09/CIERRE-PUBLICACION-NOTAS-2026-10-16.md).
 
 Corte vigente posterior: tres lectores desplegados y verificados tras autorización específica. Revisiones listsolicitudnotes-00002-bub, listclientdispersionnotes-00004-qof y listpagonotes-00001-yet, Ready/100%; ZIP autorizado exacto, IAM existente conservado y HTTP401 sin autenticación en los tres. main incorpora a5eed7e con frontend Next 15.5.27 reproducible. Falta empaquetar/publicar frontend y verificar UI autenticada; el candidato local de empaquetado tiene fallback de esbuild pendiente y no es publicable. Continúan pendientes las autorizaciones de Terraform, Rules y push IQ. Este corte sustituye los estados inferiores; detalle en CIERRE-ETAPA-2026-10-15.md y NOTES-READERS-SELECTIVE-RELEASE.md.

@@ -172,7 +172,7 @@ function parseSingleSheet(params: {
     cleanText(cellValue(sheet, "D17")) ||
     cleanText(findValueByLabel(rows, ["metodo de pago", "metodo pago"]));
 
-  const moneda = isNewIqLayout ? cleanText(cellValue(sheet, "N27")) :
+  const moneda = isNewIqLayout ? cleanText(rows.find((row) => normalizeLabel(row?.[14]) === "iva")?.[13]) :
     cleanText(cellValue(sheet, "D18")) ||
     cleanText(findValueByLabel(rows, ["moneda"]));
 
@@ -363,6 +363,10 @@ export async function parseOrdenCompraWorkbookFile(
   file: File,
 ): Promise<ParsedOrdenCompra[]> {
   const sheets = await readSpreadsheetFile(file, { visibleOnly: true });
+  return parseOrdenCompraSheets(file, sheets);
+}
+
+export function parseOrdenCompraSheets(file: File, sheets: SpreadsheetSheet[]): ParsedOrdenCompra[] {
   const parsedLegacy = parseOrdenCompraWorkbookFileLegacyH4D83A1(file, sheets);
 
   let semanticBySheet =

@@ -20,6 +20,7 @@ export const CALLABLES = {
   upsertUser: "upsertUser",
   initUpload: "initUpload",
   finalizeUpload: "finalizeUpload",
+  classifySolicitudOcForUpload: "classifySolicitudOcForUpload",
   initSolicitudDocumentUpload: "initSolicitudDocumentUpload",
   finalizeSolicitudDocumentUpload: "finalizeSolicitudDocumentUpload",
   reprocessActiveSolicitudOc: "reprocessActiveSolicitudOc",

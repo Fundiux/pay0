@@ -2,7 +2,7 @@ export type ReceiptSignals = {
   senderName?: string; beneficiaryName?: string; payerRfc?: string; beneficiaryRfc?: string;
   account?: string; destinationAccount?: string; amount?: number; date?: string;
   reference?: string; concept?: string; currency?: string; paymentForm?: string; time?: string; bankName?: string; identityConflict?: boolean;
-  amountVerified?: boolean; executionConfirmed?: boolean; dateVerified?: boolean;
+  amountVerified?: boolean; executionConfirmed?: boolean; dateVerified?: boolean; dateEvidenceMissing?: boolean;
 };
 export type ReceiptCatalogItem = { id: string; [key: string]: any };
 export type IdentityMatch = { status: "EXACT" | "REQUIRES_REVIEW"; id: string | null; reasons: string[]; evidence: string[]; candidateCount: number };
@@ -75,15 +75,23 @@ export function selectReceiptIdentity(items: ReceiptCatalogItem[], signals: Iden
   return { match: { status: "EXACT" as const, id: selected.item.id, reasons: [], evidence: [...selected.evidence, options.selectionEvidence || "USER_SELECTED_AUTHORIZED_CATALOG_ENTRY"], candidateCount: 1 }, candidates };
 }
 
-export function receiptRegistrationReasons(receipt: ReceiptSignals, operationTypeKey: string) {
+function validReceiptDate(date: string) {
+  const parsedDate = Date.parse(date);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(parsedDate) && new Date(parsedDate).toISOString().slice(0, 10) === date;
+}
+
+export function verifiedReceiptDate(receipt: ReceiptSignals) {
+  const date = receipt.date || "";
+  return receipt.dateVerified === true && validReceiptDate(date) ? date : "";
+}
+
+export function receiptRegistrationReasons(receipt: ReceiptSignals, operationTypeKey: string, uploadDateFallback = "") {
   const reasons: string[] = [];
   if (receipt.identityConflict) reasons.push("CONFLICTING_RFC");
   // Registration precedes reconciliation. OCR confidence and a bank's execution
   // wording are evidence, not prerequisites for recording a pending payment.
-  if (receipt.dateVerified !== true) reasons.push("DATE_REQUIRES_REVIEW");
   if (!Number.isFinite(receipt.amount) || Number(receipt.amount) <= 0) reasons.push("INVALID_AMOUNT");
-  const parsedDate = Date.parse(String(receipt.date || ""));
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(receipt.date || "")) || !Number.isFinite(parsedDate) || new Date(parsedDate).toISOString().slice(0, 10) !== receipt.date) reasons.push("MISSING_DATE");
+  if (!validReceiptDate(verifiedReceiptDate(receipt) || uploadDateFallback)) reasons.push("MISSING_DATE");
   // Reference and concept are optional: a client may write only "pago" or nothing.
   if (!RECEIPT_CURRENCIES.includes(receiptCurrency(receipt))) reasons.push("UNSUPPORTED_CURRENCY");
   // The payment form and the bank result belong to reconciliation, not to registration.
