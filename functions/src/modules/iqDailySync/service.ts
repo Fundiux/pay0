@@ -83,7 +83,7 @@ async function executeManifest(ctx: Context, manifest: P4Manifest, tracker: Trac
   const runRef = db().collection("p4ImportRuns").doc(dailyRunId);
   await runRef.set({ runId: dailyRunId, manifestId: manifest.manifestId, manifestHash: manifest.manifestHash, rootId: ctx.rootId, importMode: "DAILY_SYNC", owner: ctx.uid, actorType: "SYSTEM", status: "RUNNING", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   const progress = await loadProgress(dailyRunId), created: Counts = {}, failures: DailyReview[] = [], createdPayments: Array<{ iqEntityId: string; path: string }> = [];
-  let noop = 0, failed = 0, budgetStop = false, clientsCreated = 0;
+  let noop = 0, failed = 0, blocked = 0, budgetStop = false, clientsCreated = 0;
   for (const action of executionQueue(manifest)) {
     if (exhausted(tracker)) { budgetStop = true; break; }
     if (!actionEligibility(manifest, action, progress).eligible) continue;
@@ -96,15 +96,18 @@ async function executeManifest(ctx: Context, manifest: P4Manifest, tracker: Trac
         if (action.entityType === "PAYMENT") createdPayments.push({ iqEntityId: action.iqEntityId, path: action.targetPath });
       } else noop++;
     } catch (error) {
-      tracker.errors++; failed++; progress[action.actionId] = "FAILED";
       const code = error instanceof P4EngineError ? error.code : "P4_INTERNAL";
+      // An application whose balances do not prove out is a review for that application, not a failure of the run:
+      // it must not hold the rest of the plan or the backfill month. The next run evaluates it again.
+      if (code === "P4_APPLICATION_ATOMICITY_BLOCKED") { blocked++; progress[action.actionId] = "FINANCIAL_RECONCILIATION_REVIEW"; }
+      else { tracker.errors++; failed++; progress[action.actionId] = "FAILED"; }
       await runRef.collection("actions").doc(action.actionId).set({ status: "FAILED", manifestId: manifest.manifestId, actionId: action.actionId, entityType: action.entityType, iqEntityId: action.iqEntityId, operation: action.operation, errorCode: code, failedAt: FieldValue.serverTimestamp() }, { merge: true });
       failures.push({ entityType: action.entityType, iqEntityId: action.iqEntityId, canonicalGroupId: action.canonicalGroupId, code, detail: text((error as Error)?.message).slice(0, 200), evidence: { operation: action.operation, executionFailure: true } });
     }
   }
   const pending = executionQueue(manifest).filter(action => actionEligibility(manifest, action, progress).eligible).length;
-  const done = !budgetStop && failed === 0 && pending === 0;
-  await runRef.set({ status: done ? "COMPLETED" : budgetStop ? "PAUSED_BUDGET" : "PAUSED_ERROR", created, noop, failed, pending, updatedAt: FieldValue.serverTimestamp(), ...(done ? { finishedAt: FieldValue.serverTimestamp() } : {}) }, { merge: true });
+  const done = !budgetStop && failed === 0 && blocked === 0 && pending === 0;
+  await runRef.set({ status: done ? "COMPLETED" : budgetStop ? "PAUSED_BUDGET" : "PAUSED_ERROR", created, noop, failed, blocked, pending, updatedAt: FieldValue.serverTimestamp(), ...(done ? { finishedAt: FieldValue.serverTimestamp() } : {}) }, { merge: true });
   await markDailySyncManifest(manifest.manifestId, done ? "COMPLETED" : "APPROVED");
   return { created, noop, failed, failures, createdPayments, budgetStop, clientsCreated, done, progress };
 }
