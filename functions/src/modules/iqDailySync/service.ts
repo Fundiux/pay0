@@ -15,6 +15,7 @@ import { attachDisplay, displayFromIqRow, type ReviewDisplay } from "./reviewDis
 import { applyClientLinks, linkPatchForPlan, planClientLinks } from "./clientLinks";
 import { importIqDispersion } from "./dispersionImport";
 import { parseIqDispersion, resolveDispersionClient } from "./dispersionPlan";
+import { ensureIqClientIdentity, repairIqClientIdentities } from "./clientNumber";
 import { applyClientCreates, catalogFromOperations, clientCreateCandidateStats, clientRowForPlan, planClientCreates, readIqClientCatalog } from "./clientCreate";
 import { postRecoveredPagoToWallet } from "./pagoPosting";
 import { isIqDailySyncImport } from "../iq/historicalImportGuard";
@@ -91,7 +92,7 @@ async function executeManifest(ctx: Context, manifest: P4Manifest, tracker: Trac
       progress[action.actionId] = result.progressStatus;
       if (result.outcome === "COMPLETED") {
         tracker.writes++; created[action.entityType] = (created[action.entityType] || 0) + 1;
-        if (action.entityType === "CLIENT") clientsCreated++;
+        if (action.entityType === "CLIENT") { clientsCreated++; await ensureIqClientIdentity(db(), ctx.rootId, action.targetPath.split("/")[1]).catch(() => 0); }
         if (action.entityType === "PAYMENT") createdPayments.push({ iqEntityId: action.iqEntityId, path: action.targetPath });
       } else noop++;
     } catch (error) {
@@ -397,6 +398,9 @@ export async function runIqDailySyncForRoot(input: { rootId: string; secret: str
       rootId, process: input.backfill?.process || IQ_DAILY_SYNC_PROCESS, operationType: input.backfill ? "IQ_HISTORICAL_BACKFILL" : "IQ_DAILY_REVERSE_SYNC", operationId: `${rootId}:${runKey}`, idempotencyKey: `${runKey}:${window.start}:${window.end}`,
       origin: "AUTOMATIC", technicalOrigin: "SCHEDULER", externalTarget: "IQ", policy: IQ_DAILY_SYNC_POLICY,
     }, async () => {
+      // Clients brought from IQ must keep a number and a creator, or no folio can be made for them.
+      const repaired = await repairIqClientIdentities(db(), rootId).catch((error) => { console.error("IQ_CLIENT_IDENTITY_REPAIR_FAILED", JSON.stringify({ message: (error instanceof Error ? error.message : String(error)).slice(0, 160) })); return 0; });
+      if (repaired) console.log("IQ_CLIENT_IDENTITIES_REPAIRED", JSON.stringify({ repaired }));
       const ordered = [...(input.groups || IQ_DAILY_SYNC_GROUPS)];
       for (const groupId of ordered) {
         if (!P4_PLAN_GROUPS[groupId]) continue;

@@ -7,7 +7,7 @@ import { isMergedClient } from "../clients/mergeDomain";
 import { resolveIqPay0Identity } from "../iq/iqPay0Identity";
 import { P4_PLAN_GROUPS, type Pay0PlanRow } from "../iqHistoricalImport/planner";
 import { buildCanonicalFolio, nextSequenceTx } from "../sequences/service";
-import { ensureIqClientNumber } from "./clientNumber";
+import { ensureIqClientIdentity } from "./clientNumber";
 import {
   historicalDispersionFolio, historicalDispersionId, methodDedupeKey, methodDocId, resolveDispersionClient, type ParsedIqDispersion,
 } from "./dispersionPlan";
@@ -55,8 +55,8 @@ export async function importIqDispersion(db: admin.firestore.Firestore, rootId: 
   const dedupeKey = methodDedupeKey(parsed.destination);
   const totalDebit = money(parsed.amount + parsed.clientChargeAmount);
 
-  // A client brought from IQ may still lack PAY0's client number, which a new beneficiary's folio needs.
-  await ensureIqClientNumber(db, rootId, clientId);
+  // A client brought from IQ may still lack its creator or PAY0's client number, which a new beneficiary's folio needs.
+  await ensureIqClientIdentity(db, rootId, clientId);
 
   try {
     return await db.runTransaction(async (tx): Promise<DispersionImportResult> => {

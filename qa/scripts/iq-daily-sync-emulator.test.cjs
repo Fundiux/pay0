@@ -298,14 +298,23 @@ async function main() {
   assert.equal(blocked.status, "NOT_ADMITTED"); assert.equal(blocked.safety, "CIRCUIT_OPEN"); assert.equal(iqMetrics.reads, readsAtOpen); checks += 3;
 
   assert.equal(iqMetrics.writes, 0); checks++;
-  // A client brought from IQ without PAY0's number gets the owner's next one, once; other clients are left alone.
-  const { ensureIqClientNumber } = require(lib("iqDailySync/clientNumber.js"));
-  for (const [id, source] of [["iq-unnumbered-a", "IQ_IMPORT"], ["iq-unnumbered-b", "IQ_IMPORT"], ["pay0-unnumbered", "PAY0"]]) await db.doc(`clients/${id}`).set({ rootId: ROOT_UID, adminId: ROOT_UID, name: id, source, active: true });
-  const first = await ensureIqClientNumber(db, ROOT_UID, "iq-unnumbered-a");
-  assert.ok(first > 0); assert.equal(await ensureIqClientNumber(db, ROOT_UID, "iq-unnumbered-a"), first); checks += 2;
-  assert.equal(await ensureIqClientNumber(db, ROOT_UID, "iq-unnumbered-b"), first + 1); checks++;
-  assert.equal((await db.doc("clients/iq-unnumbered-a").get()).get("numeroCliente"), first); checks++;
-  assert.equal(await ensureIqClientNumber(db, ROOT_UID, "pay0-unnumbered"), 0); assert.equal(await ensureIqClientNumber(db, "otherRoot", "iq-unnumbered-b"), first + 1); checks += 2;
+  // A client brought from IQ without number or creator gets both, once: the owner's next number and the PAY0 user of
+  // its IQ group as creator. Other clients, and values that are already valid, are left alone.
+  const { ensureIqClientIdentity, repairIqClientIdentities } = require(lib("iqDailySync/clientNumber.js"));
+  const seedClient = (id, extra) => db.doc(`clients/${id}`).set({ rootId: ROOT_UID, adminId: ROOT_UID, name: id, source: "IQ_IMPORT", canonicalIqGroupId: "iq-group-pay0", active: true, ...extra });
+  const read = async (id) => (await db.doc(`clients/${id}`).get()).data();
+  await repairIqClientIdentities(db, ROOT_UID);
+  await seedClient("iq-raw-a", { createdAt: admin.firestore.Timestamp.fromMillis(1000) });
+  await seedClient("iq-raw-b", { createdAt: admin.firestore.Timestamp.fromMillis(2000), createdBy: "system:iq-daily-sync" });
+  await seedClient("iq-other-owner", { adminId: BETELL_UID, numeroCliente: 900 });
+  await seedClient("pay0-raw", { source: "PAY0" });
+  assert.equal(await repairIqClientIdentities(db, ROOT_UID), 2);
+  assert.equal(await repairIqClientIdentities(db, ROOT_UID), 0, "a replay changes nothing"); checks += 2;
+  const rawA = await read("iq-raw-a"), rawB = await read("iq-raw-b");
+  assert.ok(rawA.numeroCliente > 0); assert.equal(rawB.numeroCliente, rawA.numeroCliente + 1); checks += 2;
+  assert.equal(rawA.createdBy, ROOT_UID); assert.equal(rawB.createdBy, ROOT_UID); assert.equal(rawB.createdByPrevious, "system:iq-daily-sync"); checks += 3;
+  assert.equal((await read("iq-other-owner")).createdBy, undefined, "an owner the IQ group does not prove is left for a person"); checks++;
+  assert.equal(await ensureIqClientIdentity(db, ROOT_UID, "pay0-raw"), 0); assert.equal((await read("pay0-raw")).createdBy, undefined); checks += 2;
 
   console.log(JSON.stringify({ mode: "IQ_DAILY_SYNC_EMULATOR", checks, runs, iqReads: iqMetrics.reads, iqWrites: iqMetrics.writes }));
 }

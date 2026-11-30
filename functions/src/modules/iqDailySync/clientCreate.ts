@@ -9,7 +9,7 @@ import { loadIqCanonicalProfileById, openIqCanonicalSession } from "../iq/iqCano
 import { fetchIq } from "../iq/iqHttpClient";
 import { resolveIqPay0Identity } from "../iq/iqPay0Identity";
 import { P4_PLAN_GROUPS, type Pay0PlanRow } from "../iqHistoricalImport/planner";
-import { ensureIqClientNumber } from "./clientNumber";
+import { ensureIqClientIdentity } from "./clientNumber";
 
 /**
  * Creates in PAY0 the client of an operation made in IQ when PAY0 does not have it (owner decision 2026-11-23:
@@ -67,10 +67,9 @@ function clientFields(create: ClientCreate, at: unknown) {
     iqClientId: create.iqClientId, iqClientName: create.name, iqLink: link, iqLinksByProfile: { [create.profileId]: { ...link } },
     originClientIqLink: { profileId: create.profileId, clientIqId: create.iqClientId, clientIqName: create.name }, canonicalIqGroupId: create.groupId,
     source: "IQ_IMPORT", importMode: "DAILY_SYNC", importVersion: CLIENT_CREATE_VERSION, importRunId: `iqclient-${create.docId}`, canonicalIqProfileId: create.profileId, originalIqEntityId: create.iqClientId,
-    createdAt: at, updatedAt: at, createdBy: CLIENT_CREATE_ACTOR_UID_ALIAS, createdByName: "Sincronización diaria IQ",
+    createdAt: at, updatedAt: at, createdBy: create.ownerAdminId, createdByOrigin: "IQ_GROUP_OWNER", createdByName: "Sincronización diaria IQ",
   };
 }
-const CLIENT_CREATE_ACTOR_UID_ALIAS = CLIENT_CREATE_ACTOR_UID;
 
 /** What the planner needs to see on the PAY0 row right after the creation (no server timestamps). */
 export const clientRowForPlan = (rootId: string, create: ClientCreate): Pay0PlanRow => ({ collection: "clients", id: create.docId, data: { ...clientFields(create, null), rootId } });
@@ -109,7 +108,7 @@ export async function applyClientCreates(db: admin.firestore.Firestore, rootId: 
     if (!applied) continue;
     written.push(create);
     // Same consecutive number PAY0 gives a client created by a person; the dispersion import retries it if this fails.
-    await ensureIqClientNumber(db, rootId, create.docId).catch(() => 0);
+    await ensureIqClientIdentity(db, rootId, create.docId).catch(() => 0);
     await logActivity({
       event: "CLIENT_CREATED_FROM_IQ", rootId, adminId: create.ownerAdminId, actorUid: CLIENT_CREATE_ACTOR_UID, actorName: "Sincronización diaria IQ", actorRole: "system",
       referenceId: create.docId, referenceType: "client",
