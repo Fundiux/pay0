@@ -1,3 +1,4 @@
+import { selectDueInvoiceJobs } from "./invoiceQueueSelection";
 import { evaluateIqDispatchGate } from "../dispatches/iqGate";
 import { isIqDailySyncImport } from "./historicalImportGuard";
 import { DEFAULT_IQ_ERP_URL } from "./config";
@@ -43,6 +44,8 @@ const PROFILE_LOCK_MS = 15 * 60 * 1000;
 const MAX_JOBS_PER_RUN = 30;
 const MAX_JOBS_PER_PROFILE = 10;
 const MAX_RECOVERED_JOBS_PER_RUN = 10;
+/** The whole active queue is read, so no job can stay out of reach. */
+const MAX_ACTIVE_JOBS_READ = 3000;
 const CONFIG_NOT_READY_RETRY_MS = 24 * 60 * 60 * 1000;
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
@@ -2204,7 +2207,7 @@ export const processIqInvoiceImportQueue = onSchedule(
     const snap = await db
       .collection("iqInvoiceJobs")
       .where("status", "in", ["QUEUED", "WAITING", "WAITING_FOR_OPERATING_WINDOW", "ERROR_RETRYABLE"])
-      .limit(MAX_JOBS_PER_RUN * 3)
+      .limit(MAX_ACTIVE_JOBS_READ)
       .get();
     const nowMs = Date.now();
     const rootInWindow = new Map<string, boolean>();
@@ -2213,22 +2216,22 @@ export const processIqInvoiceImportQueue = onSchedule(
       const now = new Date();
       rootInWindow.set(rootId, evaluateIqOperatingWindow(withCanonicalIqInvoiceOperatingConfig(rootConfig, now), now, "INVOICE").allowed);
     }
-    let ownCount = 0;
-    let recoveredCount = 0;
-    const jobs = snap.docs
-      .map(parseJob)
-      .filter((job): job is IqInvoiceJob => Boolean(job))
-      .filter((job) => enabledRoots.has(job.rootId))
-      .filter((job) => {
-        const data = asRecord(snap.docs.find((doc) => doc.id === job.id)?.data());
-        const nextRunAtMs = timestampMillis(data.nextRunAt);
-        return !nextRunAtMs || nextRunAtMs <= nowMs;
-      })
-      .filter((job) => {
-        // Separate quotas: recovered work never takes PAY0's own slots, and own work waits for the window.
-        if (isRecoveredInvoiceMarker(job.marker)) return recoveredCount++ < MAX_RECOVERED_JOBS_PER_RUN;
-        return rootInWindow.get(job.rootId) === true && ownCount++ < MAX_JOBS_PER_RUN;
-      });
+    const dataById = new Map(snap.docs.map((doc) => [doc.id, asRecord(doc.data())]));
+    const jobs = selectDueInvoiceJobs(
+      snap.docs
+        .map(parseJob)
+        .filter((job): job is IqInvoiceJob => Boolean(job))
+        .filter((job) => enabledRoots.has(job.rootId))
+        .map((job) => ({
+          id: job.id,
+          recovered: isRecoveredInvoiceMarker(job.marker),
+          nextRunAtMs: timestampMillis(dataById.get(job.id)?.nextRunAt) || 0,
+          inWindow: rootInWindow.get(job.rootId) === true,
+          job,
+        })),
+      nowMs,
+      { own: MAX_JOBS_PER_RUN, recovered: MAX_RECOVERED_JOBS_PER_RUN },
+    ).map((row) => row.job);
     const byProfile = new Map<string, IqInvoiceJob[]>();
     for (const job of jobs) {
       const key = `${job.profileId}|${isRecoveredInvoiceMarker(job.marker) ? "R" : "O"}`;
@@ -2246,7 +2249,7 @@ export const processIqInvoiceImportQueue = onSchedule(
       const statuses = await processJobGroup({ jobs: group, source: "SCHEDULER" });
       processed += statuses.size;
       for (const job of group) {
-        const status = statuses.get(job.id);
+        const status = statuses.get(job.solicitudId) ?? statuses.get(job.id);
         if (!status) continue;
         const done = status === "IMPORTED" || status === "IMPORTED_REUSED";
         if (done) imported += 1;
