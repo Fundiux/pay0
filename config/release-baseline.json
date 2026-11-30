@@ -896,6 +896,10 @@
     {
       "commit": "bb275781",
       "capability": "Aplicacion IQ bloqueada queda en revision sin detener el mes del historico"
+    },
+    {
+      "commit": "7567fdb5",
+      "capability": "Solicitudes traidas de IQ no generan aviso al grupo interno"
     }
   ],
   "requiredText": [
