@@ -7,6 +7,7 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { logActivity, logActivityTx } from "../../utils/logActivity";
 import { applyWhatsAppDestinationsToJob, findDocumentSenderBinding } from "./whatsappRoutes";
 import { readInternalGroup } from "./internalGroupOwner";
+import { internalNoticesEnabled } from "./whatsappInternalNoticePause";
 import { releaseWhatsAppJobDeliveriesCore } from "./whatsappReleaseCallables";
 import {
   aggregateJobStatus,
@@ -95,6 +96,7 @@ export async function noticeUnclaimedToInternalGroup(rootId: string, alert: Deli
   // In PAY0 the superadmin's user id is the root id; that owner's internal group is the one that is told.
   const internal = await readInternalGroup(db, rootId, rootId);
   if (!internal) return "NO_INTERNAL_GROUP";
+  if (!internalNoticesEnabled((await db.doc(`whatsappAutomationConfigs/${rootId}`).get()).data(), rootId)) return "NOT_NEEDED";
   const binding = await findDocumentSenderBinding(db, rootId);
   const chat = binding ? await db.doc(`whatsappAgentChats/${binding.id}__${encodeURIComponent(internal.groupChatId)}`).get() : null;
   const hugoGroup = binding && chat?.exists && clean(chat.get("bindingId")) === binding.id ? { ...(chat.data() || {}), bindingId: binding.id } : null;

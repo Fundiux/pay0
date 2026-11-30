@@ -4,6 +4,8 @@ import { logActivity } from "../../utils/logActivity";
 import { findDocumentSenderBinding } from "./whatsappRoutes";
 import { isWithinHugoHours, RECEIPT_BLOCKED_OWNER_IDS } from "./whatsappDeliveryDomain";
 import { sendGateBlock, USER_SEND_FIELD, WAITING_USER_STATUS } from "./whatsappUserSendGate";
+import { INTERNAL_GROUPS } from "./internalGroupOwner";
+import { INTERNAL_NOTICES_FIELD, internalNoticesEnabled } from "./whatsappInternalNoticePause";
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -270,12 +272,14 @@ async function releaseWaitingJobs(rootId: string): Promise<number> {
 
 /** The users who own clients (superadmin and admin) of this root, each with their send switch. */
 async function listUserSendSwitches(rootId: string) {
-  const [users, rootUser, config, waiting] = await Promise.all([
+  const [users, rootUser, config, waiting, internalGroups] = await Promise.all([
     db.collection("users").where("rootId", "==", rootId).limit(200).get(),
     db.collection("users").doc(rootId).get(),
     db.collection("whatsappAutomationConfigs").doc(rootId).get(),
     waitingJobs(rootId),
+    db.collection(INTERNAL_GROUPS).where("rootId", "==", rootId).limit(200).get(),
   ]);
+  const withInternalGroup = new Set(internalGroups.docs.map((doc) => cleanText(doc.get("ownerAdminId"))));
   const switches = asRecord(config.get(USER_SEND_FIELD));
   const byId = new Map<string, Record<string, any>>(users.docs.map((doc) => [doc.id, asRecord(doc.data())]));
   if (rootUser.exists) byId.set(rootUser.id, asRecord(rootUser.data()));
@@ -286,6 +290,8 @@ async function listUserSendSwitches(rootId: string) {
       name: cleanText(user.username || user.nombreUsuario || user.displayName || user.nombre) || "Usuario sin nombre",
       enabled: switches[userId] === true,
       receiptsAlwaysBlocked: RECEIPT_BLOCKED_OWNER_IDS.has(userId),
+      hasInternalGroup: withInternalGroup.has(userId),
+      internalNoticesEnabled: internalNoticesEnabled(config.data(), userId),
       waiting: waiting.docs.filter((job) => (job.get("waitingUserIds") || []).includes(userId)).length,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, "es"));
@@ -296,9 +302,23 @@ export const setWhatsAppUserSendEnabled = onCall({ cors: true, timeoutSeconds: 3
   assertSuperAdmin(auth);
   const userId = cleanText(request.data?.userId);
   const enabled = request.data?.enabled;
-  if (!userId || typeof enabled !== "boolean") throw new HttpsError("invalid-argument", "Usuario y estado requeridos.");
+  const notices = request.data?.internalNoticesEnabled;
+  // One change per call: the user's send switch, or the notices to the user's internal group.
+  if (!userId || (typeof enabled === "boolean") === (typeof notices === "boolean")) throw new HttpsError("invalid-argument", "Usuario y un solo cambio requeridos.");
   const target = (await listUserSendSwitches(auth.rootId)).find((user) => user.userId === userId);
   if (!target) throw new HttpsError("not-found", "Usuario no disponible.");
+  if (typeof notices === "boolean") {
+    await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
+      { rootId: auth.rootId, [INTERNAL_NOTICES_FIELD]: { [userId]: notices } }, { merge: true });
+    await logActivity({
+      event: notices ? "WHATSAPP_AVISOS_INTERNOS_ACTIVADOS" : "WHATSAPP_AVISOS_INTERNOS_PAUSADOS",
+      rootId: auth.rootId, adminId: auth.rootId, actorUid: auth.uid, actorName: actorName(auth), actorUsername: actorName(auth), actorRole: auth.role,
+      referenceId: userId, referenceType: "whatsapp_automation", entityId: userId, entityType: "whatsapp_automation",
+      description: `Avisos al grupo interno de ${target.name} ${notices ? "reactivados" : "pausados"}.`,
+      extra: { internalNoticesEnabled: notices },
+    }).catch(() => undefined);
+    return { ok: true, released: 0, users: await listUserSendSwitches(auth.rootId) };
+  }
   // Nested merge: only this user's switch changes.
   await db.collection("whatsappAutomationConfigs").doc(auth.rootId).set(
     { rootId: auth.rootId, [USER_SEND_FIELD]: { [userId]: enabled } }, { merge: true });

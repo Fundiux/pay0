@@ -3,6 +3,8 @@
 import * as admin from "firebase-admin";
 import { prepareDocumentDeliveryJobCore } from "./service";
 import { holdsForUser, sendGateBlock, WAITING_USER_STATUS } from "./whatsappUserSendGate";
+import { INTERNAL_NOTICES_PAUSED, internalNoticesEnabled } from "./whatsappInternalNoticePause";
+import { resolveInternalOwnerAdminId } from "./internalGroupOwner";
 import { releaseWhatsAppJobDeliveriesCore } from "./whatsappReleaseCallables";
 import { readWhatsAppAutomationState } from "./whatsappAutomationCallables";
 import { clientFacingFileName, type DeliverySourceType } from "./whatsappDeliveryDomain";
@@ -48,6 +50,11 @@ export async function queueAutomaticClientDelivery(input: AutomaticDeliveryInput
 
   const db = admin.firestore();
   const config = (await db.doc(`whatsappAutomationConfigs/${input.rootId}`).get()).data();
+  if (input.sourceType === "AVISO_GRUPO_INTERNO") {
+    const client = await db.doc(`clients/${input.clienteId}`).get();
+    const ownerAdminId = await resolveInternalOwnerAdminId(db, input.rootId, client.get("adminId"));
+    if (ownerAdminId && !internalNoticesEnabled(config, ownerAdminId)) return INTERNAL_NOTICES_PAUSED;
+  }
   const blocked = await sendGateBlock(db, (ref) => ref.get(), config, input);
   const held = holdsForUser(blocked, input.sourceType);
   if (blocked && !held) {

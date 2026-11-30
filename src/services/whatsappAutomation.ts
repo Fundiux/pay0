@@ -94,7 +94,7 @@ export async function setWhatsAppAutomationEnabled(
   };
 }
 
-export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean; waiting: number };
+export type WhatsAppUserSendSwitch = { userId: string; name: string; enabled: boolean; receiptsAlwaysBlocked: boolean; waiting: number; hasInternalGroup?: boolean; internalNoticesEnabled?: boolean };
 
 export async function listWhatsAppUserSendSwitches(): Promise<WhatsAppUserSendSwitch[]> {
   const result = await httpsCallable<Record<string, never>, { userSend?: WhatsAppUserSendSwitch[] }>(functions, "getWhatsAppAutomationConfig")({});
@@ -103,5 +103,10 @@ export async function listWhatsAppUserSendSwitches(): Promise<WhatsAppUserSendSw
 
 export async function setWhatsAppUserSendEnabled(userId: string, enabled: boolean): Promise<WhatsAppUserSendSwitch[]> {
   const result = await httpsCallable<{ userId: string; enabled: boolean }, { users: WhatsAppUserSendSwitch[] }>(functions, "setWhatsAppUserSendEnabled")({ userId, enabled });
+  return result.data.users;
+}
+
+export async function setWhatsAppInternalNoticesEnabled(userId: string, internalNoticesEnabled: boolean): Promise<WhatsAppUserSendSwitch[]> {
+  const result = await httpsCallable<{ userId: string; internalNoticesEnabled: boolean }, { users: WhatsAppUserSendSwitch[] }>(functions, "setWhatsAppUserSendEnabled")({ userId, internalNoticesEnabled });
   return result.data.users;
 }

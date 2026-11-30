@@ -599,6 +599,36 @@ async function queueQuotation() {
     assert.equal(await noticed(), 1, 'a new PAY0 solicitud still raises its notice');
   });
 
+  await test('betell-internal-notices-stay-paused-until-reactivated', async () => {
+    const { alertIfClientGroupIncomplete } = require('../../functions/lib/modules/documentDelivery/clientGroupAlerts.js');
+    const betell = 'lcOz4nO5DTbksM3Lbz3hJcCpCdu1', betellGroup = '120363555000000199@g.us', cliente = run + '-c-pausa';
+    await db.doc('users/' + betell).set({ role: 'admin', rootId, active: true, displayName: 'BETELL' });
+    await db.doc('clients/' + cliente).set({ rootId, name: 'Cliente En Pausa', adminId: betell });
+    await db.doc('whatsappInternalGroups/' + rootId + '__' + betell).set({ rootId, ownerAdminId: betell, groupChatId: betellGroup, groupName: 'Interno BETELL' });
+    await db.doc(`whatsappAgentChats/${hugo.binding.id}__${encodeURIComponent(betellGroup)}`).set({ rootId, bindingId: hugo.binding.id, chatId: betellGroup, name: 'Interno BETELL', isGroup: true, active: true });
+    await db.doc('whatsappAutomationConfigs/' + rootId).set({ userSendEnabled: { [betell]: false } }, { merge: true });
+    const tell = solicitudId => alertIfClientGroupIncomplete({ rootId, clienteId: cliente, solicitudId });
+    assert.equal(await tell('pausa-1'), 'NO_GROUP_ASSIGNED:INTERNAL_NOTICES_PAUSED', 'paused by default');
+    // A notice already queued when the pause starts is dropped, never sent.
+    const jobId = run + '-aviso-en-cola';
+    await db.doc(`documentDeliveryJobs/${jobId}`).set({ rootId, channel: 'WHATSAPP', sourceType: 'AVISO_GRUPO_INTERNO', sourceId: jobId, textBody: 'Aviso', status: 'READY_FOR_SEND', createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    await db.doc(`documentDeliveryJobs/${jobId}/deliveries/d1`).set({ rootId, status: 'PENDING_SEND', chatId: betellGroup, chatName: 'Interno BETELL' });
+    for (let index = 0; index < 40; index += 1) {
+      const claim = (await hugo.transport.operate('CLAIM_DELIVERY', {})).delivery;
+      if (!claim) break;
+      assert.notEqual(claim.chatId, betellGroup);
+    }
+    assert.equal((await job(jobId)).status, 'OMITTED');
+    const change = value => setWhatsAppUserSendEnabled.run({ auth: { uid: ownerUid }, data: { userId: betell, internalNoticesEnabled: value } });
+    const on = (await change(true)).users.find(user => user.userId === betell);
+    assert.deepEqual([on.hasInternalGroup, on.internalNoticesEnabled, on.enabled], [true, true, false], 'reactivating notices does not turn client sending on');
+    assert.equal(await tell('pausa-2'), 'NO_GROUP_ASSIGNED:RELEASED');
+    assert.equal((await change(false)).users.find(user => user.userId === betell).internalNoticesEnabled, false);
+    assert.equal(await tell('pausa-3'), 'NO_GROUP_ASSIGNED:INTERNAL_NOTICES_PAUSED');
+    await db.doc('users/' + betell).delete();
+    await db.doc('whatsappInternalGroups/' + rootId + '__' + betell).delete();
+  });
+
   await test('a-solicitud-without-group-names-the-user-who-uploaded-it-one-notice-each', async () => {
     const { alertIfClientGroupIncomplete } = require('../../functions/lib/modules/documentDelivery/clientGroupAlerts.js');
     const owner = ownerUid, juan = run + '-juan', cliente = run + '-c-juan';

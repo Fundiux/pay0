@@ -18,6 +18,7 @@ import {
   type ReportOutcome,
 } from "./whatsappDeliveryDomain";
 import { holdsForUser, sendGateBlock, WAITING_USER_STATUS, type SendGateBlock } from "./whatsappUserSendGate";
+import { INTERNAL_NOTICES_PAUSED, pausedInternalChatIds } from "./whatsappInternalNoticePause";
 
 export type DocumentUrlSigner = (storagePath: string, expectedGeneration: unknown) => Promise<string>;
 
@@ -125,6 +126,10 @@ export class WhatsAppDocumentSender {
       sourceType: job.get("sourceType"), sourceId: job.get("sourceId"), clienteId: job.get("clienteId"), internalTeam: job.get("internalTeam"),
     })));
 
+    const pausedNoticeChats = jobs.some((job: any) => job.get("sourceType") === "AVISO_GRUPO_INTERNO")
+      ? await pausedInternalChatIds(this.db, (query) => tx.get(query), rootId, config) : new Set<string>();
+    const isPausedNotice = (job: any, delivery: any) => job.sourceType === "AVISO_GRUPO_INTERNO" && pausedNoticeChats.has(clean(delivery.chatId, 200));
+
     // ---- all reads are done; decide and write ----
     let claimed: ClaimedDelivery | null = null;
     jobs.forEach((jobDoc: any, jobIndex: number) => {
@@ -154,11 +159,12 @@ export class WhatsAppDocumentSender {
           }
           continue;
         }
+        const dropReason = isPausedNotice(job, delivery) ? INTERNAL_NOTICES_PAUSED : block?.reason;
         // A blocked send is dropped even while another delivery is being claimed in this pass.
-        if ((claimed && !block) || (decision !== "CLAIM" && decision !== "RECLAIM_EXPIRED")) continue;
-        const invalid = block?.reason || this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
+        if ((claimed && !dropReason) || (decision !== "CLAIM" && decision !== "RECLAIM_EXPIRED")) continue;
+        const invalid = dropReason || this.invalidReason(job, delivery, rootId, linkSnaps[jobIndex], nowMs);
         if (invalid) {
-          const omit = invalid === "LINK_NOT_PENDING" || invalid === block?.reason;
+          const omit = invalid === "LINK_NOT_PENDING" || invalid === dropReason;
           tx.update(deliveryDoc.ref, omit
             ? { status: "OMITTED", omitReason: invalid, omittedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }
             : { status: "ERROR", lastError: invalid, errorAt: FieldValue.serverTimestamp(), lease: null, updatedAt: FieldValue.serverTimestamp() });
@@ -202,7 +208,8 @@ export class WhatsAppDocumentSender {
       if (held && values.includes("PENDING_SEND") && !values.includes("SENDING")) {
         tx.update(jobDoc.ref, { status: WAITING_USER_STATUS, waitingUserIds: block!.waitingUserIds, updatedAt: FieldValue.serverTimestamp() });
       } else if (changed) {
-        tx.update(jobDoc.ref, { status: aggregateJobStatus(values, block ? "OMITTED" : clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
+        const dropped = block || deliveries.some((d: any) => isPausedNotice(job, d.data() || {}));
+        tx.update(jobDoc.ref, { status: aggregateJobStatus(values, dropped ? "OMITTED" : clean(job.status, 80)), updatedAt: FieldValue.serverTimestamp() });
       }
     });
     return claimed ? { delivery: claimed } : { delivery: null, reason: "NOTHING_TO_SEND" };
