@@ -5,8 +5,8 @@ const admin = require("../../functions/node_modules/firebase-admin");
 admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT });
 const db = admin.firestore();
 global.fetch = async () => { throw new Error("EXTERNAL_NETWORK_FORBIDDEN"); };
-const { mergeDuplicateClient } = require("../../functions/lib/modules/clients/mergeCallables.js");
-const { planClientMerge, resolveCanonicalClientId } = require("../../functions/lib/modules/clients/mergeDomain.js");
+const { mergeDuplicateClient, unmergeDuplicateClient } = require("../../functions/lib/modules/clients/mergeCallables.js");
+const { planClientMerge, planClientUnmerge, resolveCanonicalClientId } = require("../../functions/lib/modules/clients/mergeDomain.js");
 const { requireClientOperationalAccess } = require("../../functions/lib/modules/clientDelegations/access.js");
 const { assertClientAcceptsNewOperations, assertClientIdAcceptsNewOperations } = require("../../functions/lib/modules/clients/mergeGuard.js");
 
@@ -32,7 +32,7 @@ const merge = (canonical, duplicate, extra = {}) => mergeDuplicateClient({ rootI
   await db.doc(`users/${adminUid}`).set({ role: "admin", rootId, active: true });
 
   // Pure plan ---------------------------------------------------------------------------------------------
-  const base = { rootId: "r", canonicalId: "a", duplicateId: "b", canonical: { rootId: "r", rfc: "HEAP8801291C5", active: true }, duplicate: { rootId: "r", rfc: "heap8801291c5" } };
+  const base = { rootId: "r", canonicalId: "a", duplicateId: "b", canonical: { rootId: "r", adminId: "u1", rfc: "HEAP8801291C5", active: true }, duplicate: { rootId: "r", adminId: "u1", rfc: "heap8801291c5" } };
   eq(planClientMerge(base).ok, true, "mismo RFC y root: se puede");
   eq(planClientMerge({ ...base, duplicateId: "a" }).refusal, "SAME_CLIENT", "no se fusiona consigo mismo");
   eq(planClientMerge({ ...base, duplicate: { ...base.duplicate, rfc: "OTRO010101AB1" } }).refusal, "RFC_DIFFERENT", "RFC distinto");
@@ -85,6 +85,30 @@ const merge = (canonical, duplicate, extra = {}) => mergeDuplicateClient({ rootI
   try { assertClientAcceptsNewOperations({ mergedInto: id("keep") }); assert.fail("debía fallar"); } catch (error) { eq([error.details.code, error.details.mergedInto], ["CLIENT_MERGED", id("keep")], "el error dice a qué cliente ir"); }
   assertClientAcceptsNewOperations({}); checks++;
 
+  // Different or missing owner: never merged ----------------------------------------------------------------
+  eq(planClientMerge({ ...base, duplicate: { ...base.duplicate, adminId: "otro" } }).refusal, "DIFFERENT_OWNER", "clientes de usuarios distintos");
+  eq(planClientMerge({ ...base, duplicate: { ...base.duplicate, adminId: "" } }).refusal, "DIFFERENT_OWNER", "duplicado sin dueño");
+  eq(planClientMerge({ ...base, canonical: { ...base.canonical, adminId: "" } }).refusal, "DIFFERENT_OWNER", "vigente sin dueño");
+  await client("other-owner", { adminId: `${run}-admin-2` });
+  await rejects(() => merge("keep", "other-owner"), "CLIENT_MERGE_DIFFERENT_OWNER", "el servidor rechaza fusionar entre usuarios");
+  eq((await db.doc(`clients/${id("other-owner")}`).get()).get("mergedInto"), undefined, "el rechazo no escribe nada");
+
+  // Undo a merge -------------------------------------------------------------------------------------------
+  const unmerge = (name, extra = {}) => unmergeDuplicateClient({ rootId, actorUid: superUid, actor, duplicateId: id(name), ...extra });
+  const undone = await unmerge("dup", { reason: "usuarios distintos" });
+  eq([undone.ok, undone.alreadyUnmerged, undone.canonicalId], [true, false, id("keep")], "fusión deshecha");
+  const freed = (await db.doc(`clients/${id("dup")}`).get()).data();
+  eq([freed.mergedInto, freed.mergedAt, freed.mergedBy, freed.mergeReason, freed.unmergedBy], [undefined, undefined, undefined, undefined, superUid], "se quita la redirección");
+  eq((await db.doc(`clients/${id("keep")}`).get()).get("mergedDuplicateIds"), [], "el vigente deja de listarlo");
+  eq(await snapshot(), before, "deshacer no toca pagos, solicitudes ni saldos");
+  await assertClientIdAcceptsNewOperations(db, id("dup")); checks++;
+  eq((await unmerge("dup")).alreadyUnmerged, true, "repetir no hace nada");
+  const events = (await db.collection("pay0ActivityLog").where("referenceId", "==", id("dup")).get()).docs.map(d => d.get("event")).sort();
+  eq(events, ["CLIENT_MERGED", "CLIENT_UNMERGED"], "una auditoría por cada acción");
+  await rejects(() => unmerge("foreign"), "CLIENT_UNMERGE_OUT_OF_ROOT", "otro root no se deshace");
+  await rejects(() => unmerge("no-existe"), "CLIENT_UNMERGE_DUPLICATE_MISSING", "cliente inexistente");
+  eq(planClientUnmerge({ rootId: "r", duplicate: { rootId: "r" } }).refusal, "NOT_MERGED", "no fusionado");
+
   // Wiring -------------------------------------------------------------------------------------------------
   const src = file => fs.readFileSync(file, "utf8").split("\r\n").join("\n");
   const squash = text => text.split(/\s+/).join(" ");
@@ -108,6 +132,7 @@ const merge = (canonical, duplicate, extra = {}) => mergeDuplicateClient({ rootI
   const callable = fs.readFileSync("functions/src/modules/clients/mergeCallables.ts", "utf8");
   ok(/requireRole\(caller, \["superadmin"\]\)/.test(callable) && /allowedRoles: \["superadmin"\]/.test(callable), "el callable es solo superadmin");
   ok(/rootId = clean\(\(caller as any\)\?\.rootId\) \|\| callerUid/.test(callable), "el root sale del usuario, no del navegador");
+  ok(/unmergeDuplicateClientCallable/.test(fs.readFileSync("functions/src/index.ts", "utf8")), "deshacer exportado");
   ok(/mergeDuplicateClientCallable/.test(fs.readFileSync("functions/src/index.ts", "utf8")), "exportado");
   const rfcGuard = fs.readFileSync("functions/src/modules/clients/callables.ts", "utf8");
   ok(/!doc\.get\("mergedInto"\)/.test(rfcGuard), "un fusionado no bloquea el RFC del vigente");

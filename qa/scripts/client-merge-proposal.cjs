@@ -14,7 +14,7 @@ let checks = 0;
 const eq = (a, b, label) => { assert.deepEqual(a, b, label); checks++; };
 const ok = (v, label) => { assert.ok(v, label); checks++; };
 const id = name => `${run}-${name}`;
-const client = (name, n, extra = {}) => db.doc(`clients/${id(name)}`).set({ rootId, name, clientNumber: n, rfc: "HEAP8801291C5", active: true, ...extra });
+const client = (name, n, extra = {}) => db.doc(`clients/${id(name)}`).set({ rootId, name, clientNumber: n, rfc: "HEAP8801291C5", active: true, adminId: `${run}-admin`, ...extra });
 const cand = (cid, numero, iqLinked, solicitudes, pagos) => ({ id: cid, name: cid, numero, iqLinked, iqClientId: "", solicitudes, pagos });
 
 (async () => {
@@ -48,6 +48,10 @@ const cand = (cid, numero, iqLinked, solicitudes, pagos) => ({ id: cid, name: ci
   eq(tlc.proposedCanonicalId, id("c9"), "ambos vacíos: propone el número más bajo (C9)");
   eq(tlc.clients.map(c => c.numero), [9, 26], "el RFC se compara sin importar mayúsculas");
 
+  // The same RFC under two users is never one group.
+  await client("mine", 40, { rfc: "DOSU010101AB1" }); await client("theirs", 41, { rfc: "DOSU010101AB1", adminId: `${run}-admin-2` });
+  eq((await listDuplicateClientGroups(rootId)).map(g => g.rfc), ["HEAP8801291C5", "TLC2407159M6"], "el mismo RFC en dos usuarios no se agrupa");
+
   // Group disappears once merged ---------------------------------------------------------------------------------
   await mergeDuplicateClient({ rootId, actorUid: "u", actor: {}, canonicalId: id("c9"), duplicateId: id("c26") });
   eq((await listDuplicateClientGroups(rootId)).map(g => g.rfc), ["HEAP8801291C5"], "un grupo fusionado desaparece de la lista");
@@ -59,7 +63,7 @@ const cand = (cid, numero, iqLinked, solicitudes, pagos) => ({ id: cid, name: ci
   const squash = text => text.split(/\s+/).join(" ");
   const src = file => squash(fs.readFileSync(file, "utf8").split("\r\n").join("\n"));
   const cb = src("functions/src/modules/clients/mergeCallables.ts");
-  ok(cb.includes('listDuplicateClientGroupsCallable = onCall') && cb.includes('requireRole(caller, ["superadmin"]); assertAuthorized(request.auth, caller, { allowedRoles: ["superadmin"], requiredModule: "clientes", requiredAction: "view" }); const rootId = clean((caller as any)?.rootId) || callerUid; return { ok: true as const, groups: await listDuplicateClientGroups(rootId) };'), "la lectura es solo superadmin, con el root del servidor");
+  ok(cb.includes('listDuplicateClientGroupsCallable = onCall') && cb.includes('requireRole(caller, ["superadmin"]); assertAuthorized(request.auth, caller, { allowedRoles: ["superadmin"], requiredModule: "clientes", requiredAction: "view" }); const rootId = clean((caller as any)?.rootId) || callerUid; return { ok: true as const, groups: await listDuplicateClientGroups(rootId), merged: await listMergedClients(rootId) };'), "la lectura es solo superadmin, con el root del servidor");
   ok(src("functions/src/index.ts").includes("listDuplicateClientGroupsCallable } from"), "exportada");
   console.log(`PASS propuesta de fusión de clientes: ${checks} verificaciones`);
 })().catch(error => { console.error(error); process.exit(1); });
