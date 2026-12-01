@@ -956,6 +956,10 @@
     {
       "commit": "77ab9df6",
       "capability": "Comprobantes a cuentas de comisionistas no llegan al cliente; sin numero legible siguen su curso"
+    },
+    {
+      "commit": "99032e51",
+      "capability": "Mi cuenta acepta tarjetas AMEX de 15 digitos al cifrar e identificar la cuenta"
     }
   ],
   "requiredText": [
