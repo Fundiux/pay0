@@ -86,6 +86,16 @@ async function changeClient(name, patch) {
   await db.doc(`clientDispersions/${dispersionId}`).set({ rootId, clientId: id('a'), adminId: me, methodId: of(await methods(), 'a').id });
   const block = await sendGateBlock(db, ref => ref.get(), {}, { sourceType: 'DISPERSION_COMPROBANTE', sourceId: dispersionId, clienteId: id('a'), rootId });
   assert.equal(block.reason, 'OWNER_RECEIPT_BLOCKED');
+  // An AMEX has 15 digits and goes through the whole capture: encryption, copies and full-number read.
+  const amex = '376700000000007';
+  const card = await accounts.createPersonalCommissionAccount.run({ auth, data: { beneficiaryName: 'TITULAR AMEX', methodTipo: 'AMEX', bankName: 'AMERICAN EXPRESS', bankCode: '103', instrumentType: 'CARD', instrumentNumber: amex } });
+  assert.ok(card.enabledClients > 0);
+  const copy = (await methods()).find(row => row.internalAccountId === card.accountId);
+  assert.deepEqual([copy.tipo, copy.destinationKind, copy.cardNumber], ['AMEX', 'TARJETA', amex]);
+  const shown = await accounts.revealPersonalCommissionAccountNumber.run({ auth, data: { accountIds: [card.accountId] } });
+  assert.equal(shown.accounts[0].instrumentNumber, amex);
+  await assert.rejects(accounts.createPersonalCommissionAccount.run({ auth, data: { beneficiaryName: 'CORTA', methodTipo: 'TDC', bankName: 'BBVA MEXICO', bankCode: '012', instrumentType: 'CARD', instrumentNumber: amex } }));
+
   console.log('PASS internal beneficiaries emulator');
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

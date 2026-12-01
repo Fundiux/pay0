@@ -31,7 +31,7 @@ export function encryptCommissionInstrument(input: {
   keyBase64: string;
   keyVersion: string;
 }): EncryptedCommissionInstrument {
-  if (!/^\d{16,19}$/.test(input.number) || !input.keyVersion.trim()) throw new Error("Instrumento o versión de clave inválidos.");
+  if (!/^\d{15,19}$/.test(input.number) || !input.keyVersion.trim()) throw new Error("Instrumento o versión de clave inválidos.");
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", parseKey(input.keyBase64), iv);
   cipher.setAAD(context(input.rootId, input.ownerUid, input.accountId));
@@ -43,7 +43,7 @@ export function encryptCommissionInstrument(input: {
 export function fingerprintCommissionInstrument(input: {
   number: string; instrumentType: "CLABE" | "CARD"; rootId: string; ownerUid: string; keyBase64: string;
 }): string {
-  if (!/^(?:\d{18}|\d{16,19})$/.test(input.number) ||
+  if (!/^\d{15,19}$/.test(input.number) ||
       (input.instrumentType === "CLABE" && input.number.length !== 18) ||
       (input.instrumentType !== "CLABE" && input.instrumentType !== "CARD") ||
       !input.rootId.trim() || !input.ownerUid.trim()) {
