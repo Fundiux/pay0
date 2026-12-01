@@ -7,7 +7,7 @@ import { loginIqHttpDirect, type IqHttpAuthSession } from "../iq/iqHttpAuth";
 import { decryptSecret, IQ_CANCELLATION_CREDENTIALS_KEY } from "../iq/solicitudCancellationService";
 import { iqApiOrigin } from "../iq/solicitudHttpCancellation";
 import { iqAccountIdentity, iqCatalogForAlias, methodAccountRef, resolveIqLink, rowsOfPartner, type IqCatalogRow } from "./iqCatalogDomain";
-import { catalogsForClient } from "./iqLinkDomain";
+import { loadCatalogsForClient } from "./iqClientCatalogs";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -151,15 +151,19 @@ export async function linkMethodsToCatalog(input: { rootId: string; catalog: str
         text(method.clientId || method.clienteId) ? db.doc(`clients/${text(method.clientId || method.clienteId)}`).get() : Promise.resolve(null),
       ]);
       // Rows of another IQ associate are not this client's when its associate is known.
-      const partnerId = catalogsForClient(client?.data()).find(profile => profile.catalog === input.catalog)?.partnerId;
+      const profile = (await loadCatalogsForClient(db, input.rootId, client?.data())).find(item => item.catalog === input.catalog);
+      const partnerId = profile?.partnerId;
       const rows = catalogRows.docs.map(doc => doc.data() as IqCatalogRow);
       const resolved = resolveIqLink(beneficiary.data()?.nombre ?? beneficiary.data()?.name, partnerId ? rowsOfPartner(rows, partnerId) : rows);
       const existing = method.iqLinksByCatalog?.[input.catalog];
       // The catalog only knows what the nightly sync saw. A link found live or created, a stop with a reason
       // or a pending retry for this same account must not be downgraded by a catalog that has not caught up.
-      const ownedByTrigger = existing?.key === account.key && (existing.source === "LIVE_LOOKUP" || existing.source === "CREATED_IN_IQ" || !!existing.createState || existing.status === "PENDING_RETRY");
+      const ownedByTrigger = existing?.key === account.key && (existing.source === "LIVE_LOOKUP" || existing.source === "CREATED_IN_IQ" || existing.source === "PROPAGATED" || !!existing.createState || existing.status === "PENDING_RETRY");
       if (ownedByTrigger && (resolved.status === "NOT_FOUND" || resolved.status === "NOT_CONCILIATED")) continue;
       const { iqBeneficiaryName: _name, ...decision } = resolved as Record<string, unknown>;
+      // In a catalog the client uses, a first "not found" is the link trigger's to answer: written here first, it would count
+      // as handled and the account would never be created.
+      if (profile && existing?.key !== account.key && resolved.status === "NOT_FOUND") continue;
       // Same answer as last night: no write, so the nightly pass does not fire the link trigger for every method.
       if (existing?.key === account.key && existing.source === "CATALOG" && sameDecision(existing, decision)) continue;
       // Replaces the whole entry, so ids from an earlier state cannot survive.

@@ -100,6 +100,14 @@ global.fetch = async (url, init = {}) => {
   assert.equal((await link("m-off")).iqLinksByCatalog, undefined);
   assert.equal(JSON.stringify((await link("m-link")).iqLinksByCatalog).includes("Juan"), false, "el nombre de IQ no se copia al método");
 
+  // A client that uses this catalog through a link without alias: an absent account stays for the trigger to create.
+  await db.doc(`iqCredentialProfiles/${rootId}-p`).set({ rootId, alias: "RR", associatedName: "RR", active: false });
+  await db.doc(`clients/${rootId}-c`).set({ rootId, iqLinksByProfile: { [`${rootId}-p`]: { status: "LINKED", clientId: "9", profileId: `${rootId}-p` } } });
+  await seed("m-new", "Nuevo", { clabe: "012180003333333333", clientId: `${rootId}-c` });
+  await state().set({ methodCursor: null }, { merge: true });
+  await linkMethodsToCatalog({ rootId, catalog });
+  assert.equal((await link("m-new")).iqLinksByCatalog, undefined, "el catalogo no se adelanta al alta");
+
   const linked = await link("m-link");
   assert.equal(iqLinkMatchesMethod(linked.iqLinksByCatalog[catalog], linked), true);
   assert.equal(iqLinkMatchesMethod(linked.iqLinksByCatalog[catalog], { ...linked, clabe: "012180002222222222" }), false, "un cambio de CLABE invalida el vínculo");

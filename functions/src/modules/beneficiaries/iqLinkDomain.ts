@@ -7,6 +7,36 @@ const asRecord = (value: unknown): Record<string, any> => value && typeof value 
 
 export type ClientCatalogProfile = { catalog: string; profileId: string; profileAlias: string; partnerName: string; partnerId: string; clientIqId: string };
 
+export type CredentialProfileIdentity = { alias?: unknown; associatedName?: unknown };
+const associateKey = (value: unknown) => clean(value).toUpperCase();
+
+/** Associate ids already recorded on clients. A name seen with two different ids is not used. */
+export function partnerIdsByName(clients: Array<Record<string, unknown>>): Map<string, string> {
+  const seen = new Map<string, Set<string>>();
+  for (const client of clients) {
+    for (const value of [asRecord(client).iqLink, ...Object.values(asRecord(asRecord(client).iqLinksByProfile))]) {
+      const link = asRecord(value), name = associateKey(link.partnerName), id = clean(link.partnerId);
+      if (name && /^[1-9]\d*$/.test(id)) seen.set(name, (seen.get(name) ?? new Set()).add(id));
+    }
+  }
+  return new Map([...seen].filter(([, ids]) => ids.size === 1).map(([name, ids]) => [name, [...ids][0]]));
+}
+
+/**
+ * The IQ imports stored profile links without alias or associate. The link's own credential profile says both (it is the
+ * associate its dispersions use); the associate id comes from clients that already recorded it. What a link says wins.
+ */
+export function completeClientIqLinks(client: Record<string, unknown> | null | undefined, profiles: Map<string, CredentialProfileIdentity>,
+  partners: Map<string, string>): Record<string, unknown> {
+  const links = Object.entries(asRecord(asRecord(client).iqLinksByProfile)).map(([key, value]) => {
+    const link = asRecord(value), profile = profiles.get(clean(link.profileId) || key);
+    const partnerName = clean(link.partnerName) || clean(profile?.associatedName);
+    return [key, { ...link, profileAlias: clean(link.profileAlias) || clean(profile?.alias), partnerName,
+      partnerId: clean(link.partnerId) || partners.get(associateKey(partnerName)) || "" }];
+  });
+  return { ...asRecord(client), iqLinksByProfile: Object.fromEntries(links) };
+}
+
 // A client is linked to IQ per credential profile; the beneficiary catalog is the IQ data group of that
 // profile. RR and BETELL 1 collapse to one catalog, so only one profile per catalog is kept (the first by id).
 export function catalogsForClient(client: Record<string, unknown> | null | undefined): ClientCatalogProfile[] {

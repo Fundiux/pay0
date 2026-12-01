@@ -9,7 +9,7 @@ import { loadIqAccess, IQ_CREDENTIALS_KEY } from "../iq/dispersionCreationCallab
 import { resolveIqBeneficiaryInstrument } from "../iq/dispersionHttpCreateCore";
 import { personalCommissionIqLinkId } from "./personalAllocationMirror";
 import { internalMethodQuery } from "./internalBeneficiaries";
-import { linkOrCreateMethod } from "../beneficiaries/iqLinkService";
+import { linkInternalMethod } from "../beneficiaries/iqInternalAccountLink";
 import { productionIqLinkPorts } from "../beneficiaries/iqLinkPorts";
 
 if (!admin.apps.length) admin.initializeApp();
@@ -112,8 +112,8 @@ export const resolvePersonalCommissionAccountIq = onCall({
     const code = text(error instanceof Error ? error.message : error).replace(/\b\d{5,}\b/g, "[REDACTED]").slice(0, 100);
     if (/IQ_BENEFICIARY(_ACCOUNT)?_NOT_FOUND/.test(code)) {
       try {
-        // The same call the beneficiary trigger makes: an account already created or being created is only linked.
-        const outcomes = await linkOrCreateMethod({ methodId: methodDoc.id, ports: productionIqLinkPorts });
+        // The same call the beneficiary trigger makes: an account already known in IQ is only linked, never asked again.
+        const outcomes = await linkInternalMethod({ methodId: methodDoc.id, ports: productionIqLinkPorts });
         await ref.set({
           rootId: actor.rootId, clientId, ownerUid, accountId,
           iqLinkStatus: "PENDING", errorCode: "IQ_LINK_PENDING_CONCILIATION",

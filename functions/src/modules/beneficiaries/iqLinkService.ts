@@ -3,9 +3,10 @@ import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { logActivityBatch } from "../../utils/logActivity";
 import { CONSERVATIVE_POLICY, SafetyRuntime } from "../automationSafety/runtime";
 import { db } from "../sharedCallables/helpers";
+import { loadCatalogsForClient } from "./iqClientCatalogs";
 import { methodAccountRef, resolveIqLink, rowsOfPartner, type IqCatalogRow, type IqLinkDecision } from "./iqCatalogDomain";
 import {
-  buildLinkEntry, catalogAbsenceProof, catalogMaxAgeMs, catalogsForClient, createReservationId, evaluateCreateGate, linkActivityId, MAX_RETRY_ATTEMPTS,
+  buildLinkEntry, catalogAbsenceProof, catalogMaxAgeMs, createReservationId, evaluateCreateGate, linkActivityId, MAX_RETRY_ATTEMPTS,
   MAX_UNKNOWN_OUTCOME_READS, mexicoDay, retryDelayMs, UNKNOWN_OUTCOME_REASON, WAITING_REASONS, type ClientCatalogProfile,
 } from "./iqLinkDomain";
 
@@ -192,7 +193,7 @@ async function reconcile(run: Run, reservationId: string, cause: "OUTCOME_UNKNOW
 
 // Link first, create only when IQ really lacks the account. Nothing here writes to IQ unless the create
 // gate (master switch, create switch, verified contract, catalog absence proof, daily limit, kill switch) allows it.
-export async function linkOrCreateMethod(input: { methodId: string; ports: IqLinkPorts; nowMs?: number; safety?: SafetyRuntime; /** Authorized, decrypted server-memory only; never stored in Firestore. */ methodOverride?: { clabe?: string | null; cardNumber?: string | null } }): Promise<LinkOutcome[]> {
+export async function linkOrCreateMethod(input: { methodId: string; ports: IqLinkPorts; nowMs?: number; safety?: SafetyRuntime; onlyCatalogs?: string[]; /** Authorized, decrypted server-memory only; never stored in Firestore. */ methodOverride?: { clabe?: string | null; cardNumber?: string | null } }): Promise<LinkOutcome[]> {
   const nowMs = input.nowMs ?? Date.now();
   const safety = input.safety ?? new SafetyRuntime(db);
   const methodSnap = await db.doc(`clientBeneficiaryMethods/${input.methodId}`).get();
@@ -209,14 +210,14 @@ export async function linkOrCreateMethod(input: { methodId: string; ports: IqLin
   // The client first: most methods of clients without an IQ link stop here with a single read.
   const client = await db.doc(`clients/${clientId}`).get();
   if (!client.exists || client.get("rootId") !== rootId) return [{ methodId: input.methodId, catalog: "", status: "SKIPPED", skipped: "OWNERSHIP_MISMATCH" }];
-  const profiles = catalogsForClient(client.data());
+  const profiles = await loadCatalogsForClient(db, rootId, client.data());
   if (!profiles.length) return [{ methodId: input.methodId, catalog: "", status: "SKIPPED", skipped: "NO_IQ_CLIENT_LINK" }];
   const beneficiary = await db.doc(`clientBeneficiaries/${text(method.beneficiaryId || method.beneficiarioId)}`).get();
   if (!beneficiary.exists || beneficiary.get("rootId") !== rootId || text(beneficiary.get("clientId") || beneficiary.get("clienteId")) !== clientId) return [{ methodId: input.methodId, catalog: "", status: "SKIPPED", skipped: "OWNERSHIP_MISMATCH" }];
   const beneficiaryName = text(beneficiary.get("nombre") ?? beneficiary.get("name"));
 
   const outcomes: LinkOutcome[] = [];
-  for (const profile of profiles) {
+  for (const profile of profiles.filter(item => !input.onlyCatalogs || input.onlyCatalogs.includes(item.catalog))) {
     const existing = method.iqLinksByCatalog?.[profile.catalog];
     const ctx: IqLinkContext = { rootId, methodId: input.methodId, catalog: profile.catalog, profile, beneficiaryName, method, account };
     const retrying = existing?.key === account.key && text(existing.status) === "PENDING_RETRY";
@@ -327,7 +328,7 @@ export async function relinkReviewedFromCatalog(input: { methodId: string; catal
   const clientId = text(method.clientId || method.clienteId);
   const [client, beneficiary] = await Promise.all([db.doc(`clients/${clientId}`).get(), db.doc(`clientBeneficiaries/${text(method.beneficiaryId || method.beneficiarioId)}`).get()]);
   if (!client.exists || client.get("rootId") !== rootId || !beneficiary.exists || beneficiary.get("rootId") !== rootId) return false;
-  const profile = catalogsForClient(client.data()).find(item => item.catalog === input.catalog);
+  const profile = (await loadCatalogsForClient(db, rootId, client.data())).find(item => item.catalog === input.catalog);
   if (!profile) return false;
   const beneficiaryName = text(beneficiary.get("nombre") ?? beneficiary.get("name"));
   const rows = await db.collection("iqBeneficiaryCatalog").where("rootId", "==", rootId).where("catalog", "==", input.catalog).where("key", "==", account.key).get();
@@ -349,7 +350,7 @@ export async function recheckConciliation(input: { methodId: string; catalog: st
   const clientId = text(method.clientId || method.clienteId);
   const [client, beneficiary] = await Promise.all([db.doc(`clients/${clientId}`).get(), db.doc(`clientBeneficiaries/${text(method.beneficiaryId || method.beneficiarioId)}`).get()]);
   if (!client.exists || client.get("rootId") !== rootId || !beneficiary.exists || beneficiary.get("rootId") !== rootId) return null;
-  const profile = catalogsForClient(client.data()).find(item => item.catalog === input.catalog);
+  const profile = (await loadCatalogsForClient(db, rootId, client.data())).find(item => item.catalog === input.catalog);
   if (!profile || !(Number(profile.partnerId) > 0)) return null;
   const ctx: IqLinkContext = { rootId, methodId: input.methodId, catalog: input.catalog, profile, beneficiaryName: text(beneficiary.get("nombre") ?? beneficiary.get("name")), method, account };
   const slot = Math.floor(nowMs / 300_000);
