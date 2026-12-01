@@ -1,4 +1,5 @@
 import { authorizeDeferredIntent } from "../../utils/authorizeDeferredIntent";
+import { iqApplicationAlreadyLinked, lookupExistingIqApplication } from "./iqExistingApplication";
 import * as crypto from "node:crypto";
 import { fetchIqExternal as fetch } from "../iq/externalActionsPolicy";
 import {
@@ -1137,7 +1138,7 @@ async function finalizeExecution(params: {
 }
 
 // H4_D85_A10_A33_HTTP_DIRECT_PAYMENT_APPLICATION_EXECUTION
-async function runIqPaymentApplicationHttpDirect(params: {
+export async function runIqPaymentApplicationHttpDirect(params: {
   authorizeBeforePost?: () => Promise<void>;
   access: IqAccess;
   planId: string;
@@ -1291,6 +1292,23 @@ async function runIqPaymentApplicationHttpDirect(params: {
     }
   };
 
+  // IQ no longer offers this deposit or invoice (or its balance is gone) because the same application already exists there:
+  // link to it instead of failing, only when exactly one IQ application matches and no other PAY0 application owns it.
+  const tryLinkExisting = async (): Promise<IqPaymentApplicationBrowserResult | null> => {
+    if (!auth) return null;
+    const existing = await lookupExistingIqApplication({
+      apiOrigin: auth.apiOrigin, bearerToken: auth.bearerToken, depositId: params.pagoIqFolio, invoiceId: item.solicitudIqFolio, amount: expectedAmount,
+    });
+    if (existing.kind !== "ONE" || await iqApplicationAlreadyLinked(existing.id)) return null;
+    return baseResult({
+      authenticated: true, routeAccessible: true, depositMatched: params.pagoIqFolio, verified: true,
+      submitClicked: false, iqActionExecuted: false, outcome: "SUCCEEDED", status: "HTTP_DIRECT_LINKED_EXISTING",
+      iqApplicationId: existing.id,
+      message: "IQ ya tenia esta Aplicacion de pagos: se enlazo sin enviar nada.",
+      itemResults: [{ key: item.key, solicitudIqFolio: item.solicitudIqFolio, expectedAmount, rowMatched: true, amountMatched: expectedAmount, status: "SUCCEEDED", message: "Aplicacion de pagos IQ existente enlazada." }],
+    });
+  };
+
   try {
     const session = await loginIqHttpDirect({
       apiOrigin: params.access.apiOrigin,
@@ -1402,6 +1420,8 @@ async function runIqPaymentApplicationHttpDirect(params: {
       depositMatches.length !== 1 ||
       invoiceMatches.length !== 1
     ) {
+      const linkedExisting = await tryLinkExisting();
+      if (linkedExisting) return linkedExisting;
       return baseResult({
         authenticated: true,
         routeAccessible: true,
@@ -1557,6 +1577,10 @@ async function runIqPaymentApplicationHttpDirect(params: {
       !fieldChecks.every((check) => check.ok) ||
       !balancesValid
     ) {
+      if (!balancesValid && fieldChecks.filter((check) => check.field !== "MONTO").every((check) => check.ok)) {
+        const linkedExisting = await tryLinkExisting();
+        if (linkedExisting) return linkedExisting;
+      }
       return baseResult({
         authenticated: true,
         routeAccessible: true,

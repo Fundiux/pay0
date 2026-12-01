@@ -4,7 +4,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { onTaskDispatched } from "firebase-functions/tasks";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onDocumentWritten } from "firebase-functions/v2/firestore";
-import { shouldSuppressIqHistoricalImport } from "../iq/historicalImportGuard";
+import { isIqDailySyncImport, shouldSuppressIqHistoricalImport } from "../iq/historicalImportGuard";
 import { logger } from "firebase-functions";
 import { normalizeIqOperatingCalendarConfig } from "../iq/operatingCalendar";
 import { FieldValue } from "firebase-admin/firestore";
@@ -1046,7 +1046,10 @@ export function isPaymentApplicationAutomationCandidate(
     cleanDispatchUpper(
       pago.iqPaymentApplicationExecutionStatus,
     );
-  if (!["", "NOT_EXECUTED", "NOT_REQUESTED"].includes(executionStatus)) return false;
+  // A deposit recovered from IQ whose send stopped safely (IQ no longer had the balance) is looked at again: the dispatcher links
+  // an application IQ already holds, or sends it if the balance is open again.
+  const retriableSafeStop = executionStatus === "FAILED_SAFE" && applicationStatus === "PREVALIDATED" && isIqDailySyncImport(pago);
+  if (!["", "NOT_EXECUTED", "NOT_REQUESTED"].includes(executionStatus) && !retriableSafeStop) return false;
 
   if (
     applicationStatus ===
@@ -1059,7 +1062,8 @@ export function isPaymentApplicationAutomationCandidate(
     applicationStatus === "PREVALIDATED" &&
     (
       !executionStatus ||
-      executionStatus === "NOT_EXECUTED"
+      executionStatus === "NOT_EXECUTED" ||
+      retriableSafeStop
     )
   ) {
     return true;
