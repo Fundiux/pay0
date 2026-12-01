@@ -109,6 +109,11 @@ const merge = (canonical, duplicate, extra = {}) => mergeDuplicateClient({ rootI
   await rejects(() => unmerge("no-existe"), "CLIENT_UNMERGE_DUPLICATE_MISSING", "cliente inexistente");
   eq(planClientUnmerge({ rootId: "r", duplicate: { rootId: "r" } }).refusal, "NOT_MERGED", "no fusionado");
 
+  // Editing keeps the owner ---------------------------------------------------------------------------------
+  const { buildClientEditPatch } = require("../../functions/lib/modules/clients/service.js");
+  eq(buildClientEditPatch({ rootId, adminId: superUid, ownerId: superUid, managedByUserId: superUid, name: "Nuevo nombre" }), { rootId, name: "Nuevo nombre" }, "editar no cambia dueño ni gestor");
+  ok(fs.readFileSync("functions/src/modules/clients/callables.ts", "utf8").includes("await clientRef.set(buildClientEditPatch(payload), { merge: true });"), "la edición usa el parche sin dueño");
+
   // Wiring -------------------------------------------------------------------------------------------------
   const src = file => fs.readFileSync(file, "utf8").split("\r\n").join("\n");
   const squash = text => text.split(/\s+/).join(" ");

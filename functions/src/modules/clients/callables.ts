@@ -7,7 +7,7 @@ import { db, getActivityAdminId, getMyUser, requireAuth, requireRole } from "../
 import { resolveClientOperationalAccess } from "../clientDelegations/access";
 import { mergedIntoOf } from "./mergeDomain";
 import { assertValidClientIdentity, getCanonicalClientDisplayName, normalizeClientIdentity, normalizeClientRfc, requiresUniqueClientRfc } from "./domain";
-import { buildClientActivePatch, buildClientIdentityPatch, buildClientSequenceFields, resolveClientSaveAdminId, resolveClientToggleAdminId } from "./service";
+import { buildClientActivePatch, buildClientEditPatch, buildClientIdentityPatch, buildClientSequenceFields, resolveClientSaveAdminId, resolveClientToggleAdminId } from "./service";
 import { IQ_PAYMENT_APPLICATION_SECRETS } from "../paymentApplications/iqExecution";
 import { syncIqClientById } from "./iqLinkCallable";
 import { isIqAutomationFlowEnabled } from "../iq/automationRuntime";
@@ -172,7 +172,7 @@ try { assertValidClientIdentity(identity); } catch (error: any) {
         await assertClientRfcAvailable(callerRootId, rfc, editingId);
       }
 
-      await clientRef.set(payload, { merge: true });
+      await clientRef.set(buildClientEditPatch(payload), { merge: true });
 
       if (csfIntake) {
         await bindClientCsfIntake({
