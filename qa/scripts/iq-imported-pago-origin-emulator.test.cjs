@@ -8,6 +8,7 @@ const db = admin.firestore();
 global.fetch = async () => { throw Error('EXTERNAL_NETWORK_FORBIDDEN'); };
 const { resolveEffectiveIqIdentity } = require('../../functions/lib/modules/iq/originIdentity');
 const automatic = require('../../functions/lib/modules/paymentApplications/automaticApplication');
+const { compareIqCatalog, setIqLiveCheckForTests } = require('../../functions/lib/modules/paymentApplications/iqLiveCheck');
 const rootId = `iqorigin-${Date.now()}`;
 const otherRoot = `${rootId}-other`;
 let checks = 0;
@@ -63,6 +64,8 @@ const code = async (fn) => { try { await fn(); return 'OK'; } catch (error) { re
   async function bare(id) { const ref = db.doc(`pagos/${id}`); const data = (await ref.get()).data(); delete data.createdBy; delete data.automaticApplicationEligible; delete data.automaticApplicationRevision; delete data.referencia; await ref.set(data); await db.doc(`uploads/${id}`).delete(); return id; }
   const month = new Date().toISOString().slice(0, 7);
   const dated = id => db.doc(`solicitudes/${id}-i`).update({ createdAt: new Date(Date.now() - 6 * 86_400_000), monto: 58 });
+  let liveCalls = 0;
+  setIqLiveCheckForTests(async () => { liveCalls++; return { ok: true }; });
   const live = await bare(await synced('live')); await dated(live);
   const first = await automatic.applyAutomaticPayment(live);
   check(first.status, 'APPLIED', 'a recent deposit recovered from IQ applies without a receipt or createdBy');
@@ -86,5 +89,39 @@ const code = async (fn) => { try { await fn(); return 'OK'; } catch (error) { re
   const again = await automatic.reevaluatePaymentsInReview();
   check((await db.doc(`pagos/${sweep}`).get()).get('totalAplicado'), 58, 'a second sweep leaves it alone');
   void again; void month;
+
+  // Live IQ read: apply only while IQ still shows the deposit and the invoice open for the amount.
+  check(liveCalls >= 2, true, 'the live IQ read ran before each application');
+  setIqLiveCheckForTests(async () => ({ ok: false, reason: 'IQ_BALANCE_DIFFERS' }));
+  const applied = await bare(await synced('appliedInIq')); await dated(applied);
+  check((await automatic.applyAutomaticPayment(applied)).reason, 'IQ_BALANCE_DIFFERS', 'IQ already applied: PAY0 books nothing');
+  check((await db.collection('pagoAplicaciones').where('pagoId', '==', applied).get()).size, 0, 'no application was created');
+  const kept = (await db.doc(`pagos/${applied}`).get()).data();
+  check([kept.totalAplicado, kept.saldoDisponible, kept.automaticApplication.status, kept.automaticApplication.reason], [0, 58, 'REQUIRES_REVIEW', 'IQ_BALANCE_DIFFERS'], 'the pago is untouched and in review');
+  setIqLiveCheckForTests(async () => ({ ok: false, reason: 'IQ_LIVE_CHECK_FAILED' }));
+  const unreadable = await bare(await synced('unreadable')); await dated(unreadable);
+  check((await automatic.applyAutomaticPayment(unreadable)).reason, 'IQ_LIVE_CHECK_FAILED', 'an unreadable IQ goes to review, not to a PAY0 application');
+  check((await db.collection('pagoAplicaciones').where('pagoId', '==', unreadable).get()).size, 0, 'nothing posted when IQ cannot be read');
+  setIqLiveCheckForTests(async () => ({ ok: true }));
+  check((await automatic.applyAutomaticPayment(applied, { retryReview: true })).status, 'APPLIED', 'once IQ agrees again the retry applies it');
+  setIqLiveCheckForTests(async () => { throw new Error('PAY0 pagos must not call IQ'); });
+  const native = await fixture('native', {});
+  check((await automatic.applyAutomaticPayment(native)).status, 'APPLIED', 'a PAY0 pago never reads IQ before applying');
+
+  // The comparison over a fake IQ catalog.
+  const catalog = ({ depositOpen = true, invoiceOpen = true, depositBalance = 58, invoiceToPay = 58 } = {}) => async q => {
+    if (!q.partner_id) return { partner: [{ id: 1, name: 'ELIUT' }] };
+    if (!q.client_id) return { client: [{ id: 2, name: 'CLIENTE' }] };
+    if (!q.company_id) return { company: [{ id: 3, name: 'EMPRESA' }] };
+    if (!q.deposit_id) return { deposits: depositOpen ? [{ id: 777 }] : [], invoices: invoiceOpen ? [{ id: 900 }] : [] };
+    return { deposit_balance: depositBalance, invoice_to_pay: invoiceToPay };
+  };
+  const cmp = o => compareIqCatalog({ getCatalog: catalog(o), associatedName: 'ELIUT', clientName: 'CLIENTE', companyName: 'EMPRESA', depositId: '777', invoices: [{ invoiceId: '900', amount: 58 }] });
+  check((await cmp()).ok, true, 'open deposit and invoice agree');
+  check((await cmp({ depositOpen: false })).ok, false, 'a deposit IQ no longer lists is refused');
+  check((await cmp({ invoiceOpen: false })).ok, false, 'an invoice IQ no longer lists is refused');
+  check((await cmp({ invoiceToPay: 57.99 })).ok, false, 'an invoice with less open than the amount is refused');
+  check((await cmp({ depositBalance: 10 })).ok, false, 'a deposit with less balance than the amount is refused');
+  setIqLiveCheckForTests(null);
   console.log(JSON.stringify({ ok: true, checks, externalActions: 0 }));
 })().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });

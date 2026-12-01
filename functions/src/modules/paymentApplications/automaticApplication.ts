@@ -10,6 +10,8 @@ import { automaticPaymentActorUid, automaticPaymentSourceDigest, isAutomaticIqIm
 import { decideAutomaticPaymentFromStore } from "./automaticCandidates";
 import { isIqDailySyncImport, isLegacyIqHistoricalImport, shouldSuppressLegacyIqHistoricalImport } from "../iq/historicalImportGuard";
 import { syncUnmatchedReview } from "./unmatchedPaymentReview";
+import { verifyIqImportedApplication } from "./iqLiveCheck";
+import { IQ_PAYMENT_APPLICATION_SECRETS } from "./iqExecution";
 
 const clean = (value: unknown) => String(value ?? "").trim();
 const permanent = new Set(["permission-denied", "unauthenticated", "not-found", "failed-precondition", "invalid-argument", "already-exists"]);
@@ -50,6 +52,15 @@ export async function applyAutomaticPayment(pagoId: string, options: { retryRevi
       await syncUnmatchedReview(pagoId, decision.reason).catch(error => console.error("UNMATCHED_REVIEW_SYNC_FAILED", pagoId, String((error as Error)?.message || error).slice(0, 200)));
       return { status: decision.status, reason: decision.reason };
     }
+    // A deposit recovered from IQ is applied in PAY0 only while IQ itself still shows it, and every invoice, open for the amount.
+    if (isIqDailySyncImport(pago)) {
+      const live = await verifyIqImportedApplication({ pago, actor, batch: decision.batch });
+      if (!live.ok) {
+        await recordDecision(pagoId, sourceDigest, { status: "REQUIRES_REVIEW", reason: live.reason, matchedCount: decision.matchedCount });
+        await syncUnmatchedReview(pagoId, live.reason).catch(error => console.error("UNMATCHED_REVIEW_SYNC_FAILED", pagoId, String((error as Error)?.message || error).slice(0, 200)));
+        return { status: "REQUIRES_REVIEW", reason: live.reason };
+      }
+    }
     const result = await applyPaymentApplicationBatchAtomic({ actor, batch: decision.batch, automaticSourceDigest: sourceDigest });
     // The canonical transaction records the result together with the balances.
     return { status: "APPLIED", reservationId: result.reservationId, reused: result.reused };
@@ -62,7 +73,7 @@ export async function applyAutomaticPayment(pagoId: string, options: { retryRevi
 }
 
 export const applyPaymentAutomaticallyOnReconciliation = onDocumentWritten(
-  { document: "pagos/{pagoId}", region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
+  { document: "pagos/{pagoId}", secrets: IQ_PAYMENT_APPLICATION_SECRETS, region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
   async event => {
     const before = event.data?.before.data() || {}, after = event.data?.after.data() || {};
     if (shouldSuppressLegacyIqHistoricalImport(before, after)) return;
@@ -76,7 +87,7 @@ export const applyPaymentAutomaticallyOnReconciliation = onDocumentWritten(
 );
 
 export const applyPaymentAutomaticallyOnReceipt = onDocumentWritten(
-  { document: "uploads/{uploadId}", region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
+  { document: "uploads/{uploadId}", secrets: IQ_PAYMENT_APPLICATION_SECRETS, region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
   async event => {
     const before = event.data?.before.data() || {}, after = event.data?.after.data() || {};
     if (!event.data?.after.exists || after.documentType !== "COMPROBANTE_PAGO" || after.status !== "READY" || after.active !== true || !clean(after.pagoId)) return;
@@ -90,7 +101,7 @@ export const applyPaymentAutomaticallyOnReceipt = onDocumentWritten(
 );
 
 export const applyPaymentsAutomaticallyOnInvoice = onDocumentWritten(
-  { document: "solicitudes/{solicitudId}", region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
+  { document: "solicitudes/{solicitudId}", secrets: IQ_PAYMENT_APPLICATION_SECRETS, region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
   async event => {
     const before = event.data?.before.data() || {}, after = event.data?.after.data() || {};
     if (shouldSuppressLegacyIqHistoricalImport(before, after)) return;
@@ -135,6 +146,6 @@ export async function reevaluatePaymentsInReview(limit = REVIEW_REEVALUATION_LIM
 }
 
 export const reevaluatePaymentsInReviewDaily = onSchedule(
-  { schedule: "10 * * * *", timeZone: "America/Mexico_City", region: "us-central1", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
+  { schedule: "10 * * * *", secrets: IQ_PAYMENT_APPLICATION_SECRETS, timeZone: "America/Mexico_City", region: "us-central1", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
   () => reevaluatePaymentsInReview().then(() => undefined),
 );
