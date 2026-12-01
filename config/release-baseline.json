@@ -908,6 +908,30 @@
     {
       "commit": "eb022bb2",
       "capability": "El respaldo historico de IQ se enciende y apaga por usuario"
+    },
+    {
+      "commit": "0f46ce1c",
+      "capability": "Cambio de ordenes de compra integrado por el dueno (ChatGPT)"
+    },
+    {
+      "commit": "8de3bca6",
+      "capability": "Los avisos internos de BETELL quedan pausados hasta reactivarlos"
+    },
+    {
+      "commit": "b3f7cc59",
+      "capability": "Envio de WhatsApp por usuario limitado por tipo de documento y por cliente"
+    },
+    {
+      "commit": "e696e51a",
+      "capability": "Deshacer fusion de clientes y rechazo de fusiones entre usuarios distintos"
+    },
+    {
+      "commit": "617a7f38",
+      "capability": "Editar un cliente no cambia su dueno ni su responsable"
+    },
+    {
+      "commit": "4ef98f0d",
+      "capability": "La vista previa masiva avisa si al cliente le falta creador o numero"
     }
   ],
   "requiredText": [
