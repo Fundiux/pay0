@@ -4,6 +4,7 @@ import { normalizePagoStatus } from "../pagos/domain";
 import { getSolicitudCoverageState, normalizeSolicitudBackendStatus } from "../solicitudes/domain";
 import { normalizePaymentApplicationBatchInput, type NormalizedPaymentApplicationBatch } from "./domain";
 import { hasOpenCancellation } from "../../utils/solicitudCancellationState";
+import { isIqDailySyncImport } from "../iq/historicalImportGuard";
 
 type Row = Record<string, any>;
 export const AUTOMATIC_APPLICATION_REVISION = "ASTRA_V1";
@@ -62,11 +63,27 @@ export function automaticPaymentSourceDigest(pago: Row): string {
     getPagoCoverageState(pago)]);
 }
 
-export function isAutomaticPaymentReady(pago: Row): boolean {
-  return pago.automaticApplicationEligible === true && pago.automaticApplicationRevision === AUTOMATIC_APPLICATION_REVISION &&
+/** A deposit recovered from IQ by the daily sync enters automatic application only while it is this recent (owner, 2026-12-01): older ones may already be settled in IQ. */
+export const IQ_IMPORT_AUTOMATIC_WINDOW_DAYS = 30;
+
+/** A live deposit recovered from IQ by the daily sync (never legacy history) that is recent enough to apply by the same rules as a PAY0 pago. */
+export function isAutomaticIqImportedPago(pago: Row, now = Date.now()): boolean {
+  if (!isIqDailySyncImport(pago)) return false;
+  const original = pago.fechaPago ?? pago.originalIqTimestamp ?? pago.createdAt;
+  const at = typeof original?.toDate === "function" ? original.toDate().getTime() : typeof original?.seconds === "number" ? original.seconds * 1000 : Date.parse(String(original ?? ""));
+  return Number.isFinite(at) && now - at <= IQ_IMPORT_AUTOMATIC_WINDOW_DAYS * 86_400_000;
+}
+/** The user the application is recorded under: who created the pago, or the responsible user of one brought from IQ. */
+export function automaticPaymentActorUid(pago: Row): string {
+  return clean(pago.createdBy) || (isIqDailySyncImport(pago) ? clean(pago.adminId) : "");
+}
+
+export function isAutomaticPaymentReady(pago: Row, now = Date.now()): boolean {
+  const flagged = pago.automaticApplicationEligible === true && pago.automaticApplicationRevision === AUTOMATIC_APPLICATION_REVISION;
+  return (flagged || isAutomaticIqImportedPago(pago, now)) &&
     ["CONCILIADO", "APLICADO_PARCIAL"].includes(normalizePagoStatus(pago.status)) &&
     pago.financialPostingStatus === "POSTED" && getPagoCoverageState(pago).available > 0 &&
-    !!clean(pago.rootId) && !!clean(pago.clienteId) && !!clean(pago.companyId) && !!clean(pago.createdBy);
+    !!clean(pago.rootId) && !!clean(pago.clienteId) && !!clean(pago.companyId) && !!automaticPaymentActorUid(pago);
 }
 
 // Require the complete fiscal UUID, PAY0 folio, series+invoice folio or an

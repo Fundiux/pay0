@@ -56,5 +56,35 @@ const code = async (fn) => { try { await fn(); return 'OK'; } catch (error) { re
   check((await automatic.applyAutomaticPayment(payId)).status, 'APPLIED', 'PAY0 pago applies');
   const pay0 = (await db.doc(`pagos/${payId}`).get()).data();
   check(['totalAplicado' in pay0, 'saldoDisponible' in pay0, pay0.montoAplicadoSolicitudes], [false, false, 58], 'a PAY0 pago does not get the IQ fields');
+  // A deposit recovered by the daily sync: no createdBy, no receipt, no eligibility flag.
+  const recent = new Date(Date.now() - 5 * 86_400_000), old = new Date('2025-08-10T12:00:00Z');
+  const synced = (suffix, extra = {}) => fixture(suffix, { source: 'IQ_IMPORT', importMode: 'DAILY_SYNC', importRunId: 'run-12345678', importVersion: 7, canonicalIqProfileId: 'profOwn', originalIqEntityId: suffix,
+    createdBy: null, automaticApplicationEligible: null, automaticApplicationRevision: null, referencia: null, fechaPago: recent, createdAt: extra.fechaPago || recent, totalAplicado: 0, saldoDisponible: 58, ...extra });
+  async function bare(id) { const ref = db.doc(`pagos/${id}`); const data = (await ref.get()).data(); delete data.createdBy; delete data.automaticApplicationEligible; delete data.automaticApplicationRevision; delete data.referencia; await ref.set(data); await db.doc(`uploads/${id}`).delete(); return id; }
+  const month = new Date().toISOString().slice(0, 7);
+  const dated = id => db.doc(`solicitudes/${id}-i`).update({ createdAt: new Date(Date.now() - 6 * 86_400_000), monto: 58 });
+  const live = await bare(await synced('live')); await dated(live);
+  const first = await automatic.applyAutomaticPayment(live);
+  check(first.status, 'APPLIED', 'a recent deposit recovered from IQ applies without a receipt or createdBy');
+  const liveDoc = (await db.doc(`pagos/${live}`).get()).data();
+  check([liveDoc.totalAplicado, liveDoc.saldoDisponible, liveDoc.iqPaymentApplicationStatus, liveDoc.iqPaymentApplicationAutomationEligible], [58, 0, 'PAY0_APPLIED_PENDING_IQ_PLAN', true], 'its IQ fields move and the IQ plan is queued');
+  const app = (await db.collection('pagoAplicaciones').where('pagoId', '==', live).get()).docs;
+  check([app.length, app[0].get('createdBy')], [1, rootId], 'one application, recorded under the responsible user');
+  check((await automatic.applyAutomaticPayment(live)).status, 'WAITING', 'a retry applies nothing more');
+  check((await db.doc(`pagos/${live}`).get()).get('totalAplicado'), 58, 'a retry does not count the application twice');
+
+  const legacy = await bare(await synced('legacy', { importMode: null })); await dated(legacy);
+  check((await automatic.applyAutomaticPayment(legacy)).status, 'WAITING', 'legacy historical imports stay suppressed');
+  const ancient = await bare(await synced('ancient', { fechaPago: old })); await dated(ancient);
+  check((await automatic.applyAutomaticPayment(ancient)).status, 'WAITING', 'a deposit older than 30 days is not applied automatically');
+  check((await db.collection('pagoAplicaciones').where('pagoId', 'in', [legacy, ancient]).get()).size, 0, 'neither created an application');
+
+  const sweep = await bare(await synced('sweep')); await dated(sweep);
+  const totals = await automatic.reevaluatePaymentsInReview();
+  check((await db.doc(`pagos/${sweep}`).get()).get('totalAplicado'), 58, 'the periodic sweep reaches an imported deposit that was never decided');
+  check(totals.applied >= 1, true, 'the sweep reports it');
+  const again = await automatic.reevaluatePaymentsInReview();
+  check((await db.doc(`pagos/${sweep}`).get()).get('totalAplicado'), 58, 'a second sweep leaves it alone');
+  void again; void month;
   console.log(JSON.stringify({ ok: true, checks, externalActions: 0 }));
 })().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });

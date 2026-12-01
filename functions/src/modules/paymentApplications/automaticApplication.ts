@@ -6,9 +6,9 @@ import { HttpsError } from "firebase-functions/v2/https";
 import { assertAuthorized } from "../../utils/authGuard";
 import { db, getActivityAdminId, getRootId } from "../sharedCallables/helpers";
 import { applyPaymentApplicationBatchAtomic, type PaymentApplicationActor } from "./service";
-import { automaticPaymentSourceDigest, isAutomaticPaymentReady } from "./automaticDomain";
+import { automaticPaymentActorUid, automaticPaymentSourceDigest, isAutomaticIqImportedPago, isAutomaticPaymentReady } from "./automaticDomain";
 import { decideAutomaticPaymentFromStore } from "./automaticCandidates";
-import { isIqHistoricalImport, shouldSuppressIqHistoricalImport } from "../iq/historicalImportGuard";
+import { isIqDailySyncImport, isLegacyIqHistoricalImport, shouldSuppressLegacyIqHistoricalImport } from "../iq/historicalImportGuard";
 import { syncUnmatchedReview } from "./unmatchedPaymentReview";
 
 const clean = (value: unknown) => String(value ?? "").trim();
@@ -32,9 +32,12 @@ export async function applyAutomaticPayment(pagoId: string, options: { retryRevi
   const sourceDigest = automaticPaymentSourceDigest(pago);
   if (!options.retryReview && pago.automaticApplication?.sourceDigest === sourceDigest && pago.automaticApplication?.status === "REQUIRES_REVIEW") return { status: "REQUIRES_REVIEW" };
   try {
-    const receipts = await db.collection("uploads").where("pagoId", "==", pagoId).where("documentType", "==", "COMPROBANTE_PAGO").where("active", "==", true).limit(10).get();
-    if (!receipts.docs.some(doc => doc.get("rootId") === pago.rootId && doc.get("status") === "READY" && doc.get("storagePath"))) return { status: "WAITING", reason: "RECEIPT_NOT_READY" };
-    const uid = clean(pago.createdBy), user = await withInheritedAuthority((await db.doc(`users/${uid}`).get()).data(), uid);
+    // A deposit recovered from IQ already exists there as a conciliated deposit: it has no PAY0 receipt to wait for.
+    if (!isIqDailySyncImport(pago)) {
+      const receipts = await db.collection("uploads").where("pagoId", "==", pagoId).where("documentType", "==", "COMPROBANTE_PAGO").where("active", "==", true).limit(10).get();
+      if (!receipts.docs.some(doc => doc.get("rootId") === pago.rootId && doc.get("status") === "READY" && doc.get("storagePath"))) return { status: "WAITING", reason: "RECEIPT_NOT_READY" };
+    }
+    const uid = automaticPaymentActorUid(pago), user = await withInheritedAuthority((await db.doc(`users/${uid}`).get()).data(), uid);
     if (!user) throw new HttpsError("permission-denied", "Usuario de origen no disponible.");
     const role = assertAuthorized({ uid }, user, { allowedRoles: ["superadmin", "admin", "operador"], requiredModule: "pagos", requiredAction: ["create", "conciliate"] }) as PaymentApplicationActor["role"];
     if (await getRootId(uid) !== pago.rootId) throw new HttpsError("permission-denied", "Usuario fuera del root del pago.");
@@ -62,7 +65,7 @@ export const applyPaymentAutomaticallyOnReconciliation = onDocumentWritten(
   { document: "pagos/{pagoId}", region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
   async event => {
     const before = event.data?.before.data() || {}, after = event.data?.after.data() || {};
-    if (shouldSuppressIqHistoricalImport(before, after)) return;
+    if (shouldSuppressLegacyIqHistoricalImport(before, after)) return;
     if (!event.data?.after.exists || !isAutomaticPaymentReady(after) || automaticPaymentSourceDigest(before) === automaticPaymentSourceDigest(after)) return;
     // Transient delivery failures recover for a bounded period; old events must
     // not create indefinite billing or replay historical financial operations.
@@ -81,7 +84,7 @@ export const applyPaymentAutomaticallyOnReceipt = onDocumentWritten(
     const created = Date.parse(event.time);
     if (!Number.isFinite(created) || Date.now() - created > 20 * 60_000) return;
     const pago = (await db.doc(`pagos/${after.pagoId}`).get()).data();
-    if (!pago || isIqHistoricalImport(pago) || pago.rootId !== after.rootId) return;
+    if (!pago || isLegacyIqHistoricalImport(pago) || pago.rootId !== after.rootId) return;
     await applyAutomaticPayment(after.pagoId, { retryReview: true });
   },
 );
@@ -90,14 +93,16 @@ export const applyPaymentsAutomaticallyOnInvoice = onDocumentWritten(
   { document: "solicitudes/{solicitudId}", region: "us-central1", retry: true, timeoutSeconds: 120, memory: "256MiB", maxInstances: 2 },
   async event => {
     const before = event.data?.before.data() || {}, after = event.data?.after.data() || {};
-    if (shouldSuppressIqHistoricalImport(before, after)) return;
+    if (shouldSuppressLegacyIqHistoricalImport(before, after)) return;
     if (!event.data?.after.exists || !clean(after.rootId) || !clean(after.clienteId) || !clean(after.facturaUuid || after.uuidCfdi)) return;
     if (!["facturaUuid", "uuidCfdi", "facturaSerie", "facturaFolio", "facturamaEnvironment", "facturamaAutoDraftStatus", "facturaMetadataSource", "facturaUuidSandbox"].some(key => before[key] !== after[key])) return;
     const created = Date.parse(event.time);
     if (!Number.isFinite(created) || Date.now() - created > 20 * 60_000) return;
     const payments = await db.collection("pagos").where("rootId", "==", after.rootId).where("clienteId", "==", after.clienteId).where("automaticApplicationEligible", "==", true).limit(101).get();
     if (payments.size > 100) return;
-    for (const payment of payments.docs) if (isAutomaticPaymentReady(payment.data())) await applyAutomaticPayment(payment.id, { retryReview: true });
+    const imported = await db.collection("pagos").where("rootId", "==", after.rootId).where("clienteId", "==", after.clienteId).where("source", "==", "IQ_IMPORT").limit(101).get();
+    const all = new Map([...payments.docs, ...(imported.size > 100 ? [] : imported.docs)].map(doc => [doc.id, doc]));
+    for (const payment of all.values()) if (isAutomaticPaymentReady(payment.data())) await applyAutomaticPayment(payment.id, { retryReview: true });
   },
 );
 
@@ -107,10 +112,14 @@ export const REVIEW_REEVALUATION_LIMIT = 300;
 export async function reevaluatePaymentsInReview(limit = REVIEW_REEVALUATION_LIMIT) {
   const pending = await db.collection("pagos").where("automaticApplicationEligible", "==", true)
     .where("automaticApplication.status", "==", "REQUIRES_REVIEW").limit(limit).get();
-  const totals = { reviewed: 0, applied: 0, review: 0, skipped: 0, failed: 0, truncated: pending.size >= limit };
-  for (const doc of pending.docs) {
+  // Recent deposits recovered from IQ never carry the eligibility flag and may never have been decided: sweep them too.
+  const imported = await db.collection("pagos").where("source", "==", "IQ_IMPORT").where("status", "in", ["CONCILIADO", "APLICADO_PARCIAL"]).limit(limit).get();
+  const seen = new Set(pending.docs.map(doc => doc.id));
+  const docs = [...pending.docs, ...imported.docs.filter(doc => !seen.has(doc.id) && isAutomaticIqImportedPago(doc.data()) && doc.get("automaticApplication.status") !== "APPLIED")];
+  const totals = { reviewed: 0, applied: 0, review: 0, skipped: 0, failed: 0, truncated: pending.size >= limit || imported.size >= limit };
+  for (const doc of docs) {
     const pago = doc.data();
-    if (isIqHistoricalImport(pago) || !isAutomaticPaymentReady(pago)) { totals.skipped++; continue; }
+    if (isLegacyIqHistoricalImport(pago) || !isAutomaticPaymentReady(pago)) { totals.skipped++; continue; }
     totals.reviewed++;
     try {
       const result = await applyAutomaticPayment(doc.id, { retryReview: true });
@@ -126,6 +135,6 @@ export async function reevaluatePaymentsInReview(limit = REVIEW_REEVALUATION_LIM
 }
 
 export const reevaluatePaymentsInReviewDaily = onSchedule(
-  { schedule: "0 7 * * *", timeZone: "America/Mexico_City", region: "us-central1", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
+  { schedule: "10 * * * *", timeZone: "America/Mexico_City", region: "us-central1", timeoutSeconds: 540, memory: "512MiB", retryCount: 0, maxInstances: 1 },
   () => reevaluatePaymentsInReview().then(() => undefined),
 );

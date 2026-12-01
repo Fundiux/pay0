@@ -1,4 +1,5 @@
 import { withInheritedAuthority } from "../users/inheritedAuthority";
+import { isIqDailySyncImport } from "../iq/historicalImportGuard";
 import { hasOpenCancellation } from "../../utils/solicitudCancellationState";
 import { systemNoteAuthor } from "../notes/domain";
 import { HttpsError } from "firebase-functions/v2/https";
@@ -402,9 +403,12 @@ export async function applyPaymentApplicationBatchAtomic(params: {
       const user = await tx.get(db.doc(`users/${actor.uid}`));
       assertAuthorized({ uid: actor.uid }, await withInheritedAuthority(user.data(), actor.uid, async parentUid => (await tx.get(db.doc(`users/${parentUid}`))).data() || null), { allowedRoles: ["superadmin", "admin", "operador"], requiredModule: "pagos", requiredAction: ["create", "conciliate"] });
       if (String(user.get("rootId") || actor.uid) !== actor.rootId) throw new HttpsError("permission-denied", "Usuario fuera del root del pago.");
-      const receipts = await tx.get(db.collection("uploads").where("pagoId", "==", batch.pagoId).where("documentType", "==", "COMPROBANTE_PAGO").where("active", "==", true).limit(10));
-      if (!receipts.docs.some(doc => doc.get("rootId") === actor.rootId && doc.get("status") === "READY" && doc.get("storagePath")))
-        throw new HttpsError("failed-precondition", "El comprobante aún no está disponible.");
+      // A deposit recovered from IQ by the daily sync has no PAY0 receipt: IQ already holds the conciliated deposit.
+      if (!isIqDailySyncImport(pago)) {
+        const receipts = await tx.get(db.collection("uploads").where("pagoId", "==", batch.pagoId).where("documentType", "==", "COMPROBANTE_PAGO").where("active", "==", true).limit(10));
+        if (!receipts.docs.some(doc => doc.get("rootId") === actor.rootId && doc.get("status") === "READY" && doc.get("storagePath")))
+          throw new HttpsError("failed-precondition", "El comprobante aún no está disponible.");
+      }
       const liveDecision = await decideAutomaticPaymentFromStore(batch.pagoId, pago, actor.rootId, query => tx.get(query));
       if (liveDecision.sourceDigest !== params.automaticSourceDigest || liveDecision.batch?.requestHash !== batch.requestHash) {
         throw new HttpsError("failed-precondition", "La coincidencia automática cambió; requiere revisión.");
