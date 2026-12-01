@@ -33,7 +33,8 @@ export type EffectiveIqIdentity = IqOriginIdentity & {
     | "LEGACY_EXECUTION_EVIDENCE"
     | "LEGACY_DEPOSIT_EVIDENCE"
     | "LEGACY_DISPERSION_EVIDENCE"
-    | "LEGACY_CLIENT_LINK_EVIDENCE";
+    | "LEGACY_CLIENT_LINK_EVIDENCE"
+    | "IQ_IMPORT_CANONICAL_PROFILE";
   credentialProfile: IqCanonicalAccess;
 };
 
@@ -115,6 +116,11 @@ function legacyProfileEvidence(movement: AnyRecord): Array<{
   const clientLink = record(movement.iqLink);
   const clientProfile = clean(clientLink.profileId);
   if (clientProfile) evidence.push({ profileId: clientProfile, reason: "LEGACY_CLIENT_LINK_EVIDENCE" });
+
+  // A movement brought from IQ was created by that IQ profile: its canonical profile is the origin, but only when
+  // nothing else points to a different profile (the uniqueness check below still rejects any disagreement).
+  const importProfile = clean(movement.canonicalIqProfileId);
+  if (importProfile && clean(movement.source) === "IQ_IMPORT") evidence.push({ profileId: importProfile, reason: "IQ_IMPORT_CANONICAL_PROFILE" });
 
   const profileLinks = record(movement.iqLinksByProfile);
   for (const [profileId, link] of Object.entries(profileLinks)) {

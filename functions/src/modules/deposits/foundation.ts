@@ -2,14 +2,17 @@ import { money2 } from "../shared/money";
 
 export function getPagoCoverageState(data: any) {
   const total = money2(data?.montoTotal || 0);
+  // Pagos brought from IQ carry totalAplicado/saldoDisponible instead of the PAY0 coverage fields.
   const applied = money2(
     data?.montoAplicadoSolicitudes ??
     data?.montoAplicado ??
+    data?.totalAplicado ??
     0
   );
   const available = money2(
     data?.montoDisponibleSolicitudes ??
     data?.montoDisponible ??
+    data?.saldoDisponible ??
     Math.max(0, total - applied)
   );
 
@@ -67,10 +70,16 @@ export function buildPagoCoverageApplyPatch(data: any, montoAplicadoStep: number
   const nextApplied = money2(state.applied + money2(montoAplicadoStep));
   const nextAvailable = money2(Math.max(0, state.total - nextApplied));
 
+  // An IQ-imported pago keeps its own pair of fields in step with the PAY0 ones.
+  const iqFields = Number.isFinite(Number(data?.totalAplicado)) || Number.isFinite(Number(data?.saldoDisponible))
+    ? { totalAplicado: nextApplied, saldoDisponible: nextAvailable }
+    : {};
+
   return {
     montoAplicado: nextApplied,
     montoDisponible: nextAvailable,
     montoAplicadoSolicitudes: nextApplied,
     montoDisponibleSolicitudes: nextAvailable,
+    ...iqFields,
   };
 }
