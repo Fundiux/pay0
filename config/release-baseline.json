@@ -936,6 +936,14 @@
     {
       "commit": "55eaade9",
       "capability": "Facturas y comprobantes de registros recuperados de IQ se buscan todos, repartidos entre usuarios"
+    },
+    {
+      "commit": "5f71d769",
+      "capability": "Las cuentas propias de Mi cuenta son beneficiarios internos en los clientes del usuario y sus comprobantes no se envian"
+    },
+    {
+      "commit": "34d0b30e",
+      "capability": "Las comisiones pagan al beneficiario interno del cliente, sin espejos pcm_"
     }
   ],
   "requiredText": [
