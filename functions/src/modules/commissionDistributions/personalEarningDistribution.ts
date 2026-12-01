@@ -4,7 +4,7 @@ import { calculateClientCommissionInstructions } from "./clientAllocation";
 import { postedClientOperationBaseMinor } from "./postedClientAllocationPreview";
 import { canonicalUserCommission, evaluateIqLink, isPostedCommissionPayment } from "./domain";
 import { commissionMillis, commissionSettingsId, assertCommissionWithdrawalOwner } from "./userDestinations";
-import { personalCommissionIqLinkId } from "./personalAllocationMirror";
+import { personalCommissionIqLinkId, isPersonalCommissionMethod } from "./personalAllocationMirror";
 import { personalCommissionIqEvidence } from "./personalAllocationMirror";
 import { withInheritedAuthority } from "../users/inheritedAuthority";
 
@@ -82,7 +82,7 @@ export async function materializePersonalEarningDistribution(input: {
       text(iq?.iqPartnerId) === text(destination.iqPartnerId) &&
       text(iq?.iqCredentialProfileId) === text(destination.iqCredentialProfileId) &&
       !!iq?.despachoId && text(iq.despachoId) === text(input.snapshot.despachoId) &&
-      method?.sourceType === "PERSONAL_COMMISSION" && method?.personalCommissionAccountId === accountId &&
+      isPersonalCommissionMethod(method) && method?.personalCommissionAccountId === accountId &&
       method?.commissionOwnerUid === input.ownerUid && method?.rootId === input.rootId &&
       text(method.clientId || method.clienteId) === input.clientId &&
       method?.beneficiaryId === destination.beneficiaryId && method?.active === true &&
@@ -240,7 +240,7 @@ export async function preflightPersonalEarningDistribution(
         text(iq?.iqAccountId) !== text(leg.iqAccountId) || text(iq?.iqPartnerId) !== text(leg.iqPartnerId) ||
         text(iq?.despachoId) !== text(snapshot?.despachoId) ||
         text(iq?.iqCredentialProfileId) !== text(method?.iqCredentialProfileId) ||
-        method?.sourceType !== "PERSONAL_COMMISSION" ||
+        !isPersonalCommissionMethod(method) ||
         method?.rootId !== distribution.rootId ||
         text(method?.clientId || method?.clienteId) !== distribution.clientId ||
         method?.beneficiaryId !== leg.beneficiaryId ||

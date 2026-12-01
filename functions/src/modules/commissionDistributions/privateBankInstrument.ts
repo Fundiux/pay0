@@ -31,7 +31,7 @@ export async function loadPersonalCommissionInstrumentForIq(input: {
     encrypted: account.encryptedInstrument, rootId: input.rootId, ownerUid: input.ownerUid,
     accountId: input.accountId, keyBase64,
   });
-  if (number.slice(-4) !== account.last4 || !/^\d{16,19}$/.test(number)) throw new Error("PERSONAL_COMMISSION_INSTRUMENT_INVALID");
+  if (number.slice(-4) !== account.last4 || !/^\d{15,19}$/.test(number)) throw new Error("PERSONAL_COMMISSION_INSTRUMENT_INVALID");
   if (account.instrumentType === "CLABE" && number.length !== 18) throw new Error("PERSONAL_COMMISSION_CLABE_INVALID");
   if (account.instrumentType !== "CLABE" && account.instrumentType !== "CARD") throw new Error("PERSONAL_COMMISSION_INSTRUMENT_TYPE_INVALID");
   return {

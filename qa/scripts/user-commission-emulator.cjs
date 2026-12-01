@@ -105,7 +105,7 @@ async function checkPersonalPartialReservation(dispatchRef) {
   // Real canonical USER/dispatch balance transaction; all IQ operations are
   // blocked by the demo emulator (no external requests or production credentials).
   const crypto = require("node:crypto");
-  const { personalCommissionMirrorData, personalCommissionMirrorId } = require("../../functions/lib/modules/commissionDistributions/personalAllocationMirror.js");
+  const { personalCommissionVerification } = require("../../functions/lib/modules/commissionDistributions/personalAllocationMirror.js");
   const accountId = root + "-personal-account";
   const key = api.commissionSettingsId(root, client, root);
   const iqLinkId = crypto.createHash("sha256").update(JSON.stringify([root, client, root, accountId])).digest("hex");
@@ -122,15 +122,20 @@ async function checkPersonalPartialReservation(dispatchRef) {
     instrumentFingerprint: fingerprint, last4: "5678", bankName: "BBVA MEXICO",
     bankCode: "012", beneficiaryName: "Fixture personal", iqLinkStatus: "PENDING",
   };
-  const mirror = personalCommissionMirrorData({
-    rootId: root, clientId: client, ownerUid: root, accountId,
-    account, verifiedLink: link, actorUid: root,
-  });
-  assert.equal(mirror.mirrorId, personalCommissionMirrorId(root, client, root, accountId)); checks++;
+  // The commission pays the beneficiary the client already has for this account.
+  const { fields } = personalCommissionVerification({ rootId: root, clientId: client, ownerUid: root, accountId, account, verifiedLink: link });
+  const methodId = root + "-internal-method", beneficiaryId = root + "-internal-beneficiary";
+  const mirror = {
+    mirrorId: methodId,
+    beneficiary: { rootId: root, clientId: client, clienteId: client, nombre: account.beneficiaryName, active: true, internalAccount: true },
+    method: { rootId: root, clientId: client, clienteId: client, beneficiaryId, active: true, internalAccount: true, internalAccountId: accountId,
+      tipo: "DEBITO", destinationKind: "CLABE", bankName: account.bankName, bankCode: account.bankCode, last4: "5678", masked: "••5678", ...fields },
+  };
+  checks++;
   await db.doc(`clients/${client}`).update({ iqLink: { clientId: "77" } });
   await set(`personalCommissionAccounts/${accountId}`, account);
   await set(`personalCommissionIqLinks/${iqLinkId}`, link);
-  await set(`clientBeneficiaries/${mirror.mirrorId}`, { ...mirror.beneficiary, createdAt: TS.fromMillis(now) });
+  await set(`clientBeneficiaries/${beneficiaryId}`, { ...mirror.beneficiary, createdAt: TS.fromMillis(now) });
   await set(`clientBeneficiaryMethods/${mirror.mirrorId}`, { ...mirror.method, createdAt: TS.fromMillis(now) });
   const ruleRef = db.doc(`clientCommissionAllocationRules/${key}`);
   await ruleRef.set({
@@ -141,7 +146,7 @@ async function checkPersonalPartialReservation(dispatchRef) {
       { accountId, pointsBps: null, earningsPercentBps: 5000 },
     ],
     destinations: [{
-      accountId, methodId: mirror.mirrorId, beneficiaryId: mirror.mirrorId,
+      accountId, methodId: mirror.mirrorId, beneficiaryId,
       fingerprint, last4: "5678", iqClientId: "77", iqPartnerId: "88",
       iqBeneficiaryId: "456", iqAccountId: "789", iqCredentialProfileId: profile,
     }],

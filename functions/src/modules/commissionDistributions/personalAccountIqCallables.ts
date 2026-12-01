@@ -7,7 +7,8 @@ import { isPostedCommissionPayment } from "./domain";
 import { postedClientIqOrigin } from "./postedClientAllocationPreview";
 import { loadIqAccess, IQ_CREDENTIALS_KEY } from "../iq/dispersionCreationCallables";
 import { resolveIqBeneficiaryInstrument } from "../iq/dispersionHttpCreateCore";
-import { personalCommissionMirrorId, personalCommissionIqLinkId } from "./personalAllocationMirror";
+import { personalCommissionIqLinkId } from "./personalAllocationMirror";
+import { internalMethodQuery } from "./internalBeneficiaries";
 import { linkOrCreateMethod } from "../beneficiaries/iqLinkService";
 import { productionIqLinkPorts } from "../beneficiaries/iqLinkPorts";
 
@@ -20,7 +21,6 @@ const safe = (value: unknown, field: string) => {
   if (!v || v.length > 128 || v.includes("/")) throw new HttpsError("invalid-argument", field + " inválido.");
   return v;
 };
-/** The IQ link is specific to the client: different clients may use different partners and IQ profiles. */
 /** Verify against the real IQ wizard. Only a full-number match can authorize later payouts. */
 export const resolvePersonalCommissionAccountIq = onCall({
   cors: true, timeoutSeconds: 300, memory: "1GiB", maxInstances: 2,
@@ -72,43 +72,11 @@ export const resolvePersonalCommissionAccountIq = onCall({
   const operationTypeKey = account.instrumentType === "CARD" ? "TDC" : "TRANSFERENCIA";
   const linkId = personalCommissionIqLinkId(actor.rootId, clientId, ownerUid, accountId);
   const ref = db.doc(`personalCommissionIqLinks/${linkId}`);
-  const mirrorId = personalCommissionMirrorId(actor.rootId, clientId, ownerUid, accountId);
-  // A mirror contains only identifiers and masked digits. Actual numbers are
-  // passed solely to the established IQ-link service as an in-memory override.
-  await db.runTransaction(async tx => {
-    const beneficiaryRef = db.doc(`clientBeneficiaries/${mirrorId}`);
-    const methodRef = db.doc(`clientBeneficiaryMethods/${mirrorId}`);
-    const [beneficiarySnap, methodSnap, freshAccount] = await Promise.all([
-      tx.get(beneficiaryRef), tx.get(methodRef), tx.get(accountSnap.ref),
-    ]);
-    if (freshAccount.data()?.active !== true ||
-        freshAccount.data()?.instrumentFingerprint !== account.instrumentFingerprint) {
-      throw new HttpsError("aborted", "La cuenta personal cambió.");
-    }
-    const fields = { rootId: actor.rootId, clientId, clienteId: clientId,
-      sourceType: "PERSONAL_COMMISSION", personalCommissionAccountId: accountId,
-      ownerUid, active: true };
-    for (const existing of [beneficiarySnap.data(), methodSnap.data()]) {
-      if (existing && (existing.rootId !== actor.rootId ||
-          String(existing.clientId || existing.clienteId) !== clientId ||
-          existing.personalCommissionAccountId !== accountId ||
-          existing.sourceType !== "PERSONAL_COMMISSION")) {
-        throw new HttpsError("failed-precondition", "El destino de comisión tiene un conflicto.");
-      }
-    }
-    if (!beneficiarySnap.exists) tx.create(beneficiaryRef, { ...fields,
-      nombre: text(account.beneficiaryName),
-      createdBy: actor.uid, createdAt: admin.firestore.FieldValue.serverTimestamp() });
-    if (!methodSnap.exists) tx.create(methodRef, { ...fields, beneficiaryId: mirrorId,
-      commissionOwnerUid: ownerUid, personalAccountFingerprint: account.instrumentFingerprint,
-      bankName: text(account.bankName), bankCode: text(account.bankCode) ||
-        (account.instrumentType === "CLABE" ? digits.slice(0, 3) : ""),
-      tipo: account.instrumentType === "CLABE" ? "DEBITO" : "TDC",
-      destinationKind: account.instrumentType === "CLABE" ? "CLABE" : "TARJETA",
-      last4: account.last4, masked: "••" + account.last4,
-      clabe: null, cardNumber: null, iqLinkStatus: "PENDING",
-      createdBy: actor.uid, createdAt: admin.firestore.FieldValue.serverTimestamp() });
-  });
+  const internal = await internalMethodQuery(clientId, accountId).get();
+  const methodDoc = internal.docs[0];
+  if (internal.size !== 1 || methodDoc.data().rootId !== actor.rootId || methodDoc.data().active === false) {
+    throw new HttpsError("failed-precondition", "La cuenta no está activa como beneficiario de este cliente. Captúrala de nuevo en Mi cuenta > Beneficiarios.");
+  }
   try {
     const resolved = await resolveIqBeneficiaryInstrument({
       apiOrigin: access.erpUrl, username: access.username, password: access.password,
@@ -144,11 +112,8 @@ export const resolvePersonalCommissionAccountIq = onCall({
     const code = text(error instanceof Error ? error.message : error).replace(/\b\d{5,}\b/g, "[REDACTED]").slice(0, 100);
     if (/IQ_BENEFICIARY(_ACCOUNT)?_NOT_FOUND/.test(code)) {
       try {
-        const outcomes = await linkOrCreateMethod({
-          methodId: mirrorId, ports: productionIqLinkPorts,
-          methodOverride: account.instrumentType === "CLABE" ?
-            { clabe: digits, cardNumber: null } : { clabe: null, cardNumber: digits },
-        });
+        // The same call the beneficiary trigger makes: an account already created or being created is only linked.
+        const outcomes = await linkOrCreateMethod({ methodId: methodDoc.id, ports: productionIqLinkPorts });
         await ref.set({
           rootId: actor.rootId, clientId, ownerUid, accountId,
           iqLinkStatus: "PENDING", errorCode: "IQ_LINK_PENDING_CONCILIATION",

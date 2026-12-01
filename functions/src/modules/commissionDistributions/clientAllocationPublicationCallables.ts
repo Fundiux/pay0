@@ -6,7 +6,8 @@ import { calculateClientCommissionInstructions, type ClientCommissionInstruction
 import { canonicalUserCommission, evaluateIqLink, isPostedCommissionPayment } from "./domain";
 import { personalCommissionIqLinkId } from "./personalAllocationMirror";
 import { postedClientOperationBaseMinor, hasExactPersonalCommissionIqLink } from "./postedClientAllocationPreview";
-import { personalCommissionMirrorData } from "./personalAllocationMirror";
+import { personalCommissionVerification } from "./personalAllocationMirror";
+import { internalMethodQuery } from "./internalBeneficiaries";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore(), stamp = FieldValue.serverTimestamp;
@@ -86,6 +87,14 @@ export const publishClientCommissionAllocation = onCall({ cors: true, timeoutSec
     const sourceDespachoId = safeId(snapshot.despachoId);
     const iqSnaps = await Promise.all(accountIds.map(accountId =>
       tx.get(db.doc(`personalCommissionIqLinks/${personalCommissionIqLinkId(actor.rootId, clientId, ownerUid, accountId)}`))));
+    const targets = await Promise.all(accountIds.map(async accountId => {
+      const found = await tx.get(internalMethodQuery(clientId, accountId));
+      const method = found.docs[0];
+      if (found.size !== 1 || method.data().rootId !== actor.rootId || method.data().active === false || !method.data().beneficiaryId) {
+        throw new HttpsError("failed-precondition", "La cuenta no está activa como beneficiario de este cliente. Captúrala de nuevo en Mi cuenta > Beneficiarios.");
+      }
+      return { methodId: method.id, beneficiaryId: String(method.data().beneficiaryId) };
+    }));
     const nowMs = Date.now();
     const destinations = accountIds.map((accountId, index) => {
       const account = accountSnaps[index].data(), iq = iqSnaps[index].data();
@@ -104,8 +113,7 @@ export const publishClientCommissionAllocation = onCall({ cors: true, timeoutSec
         throw new HttpsError("failed-precondition", "La cuenta requiere verificación exacta y vigente en IQ para este cliente.");
       }
       return {
-        accountId, methodId: personalCommissionMirrorData({ rootId: actor.rootId, clientId, ownerUid, accountId, account, verifiedLink: iq, actorUid: actor.uid }).mirrorId,
-        beneficiaryId: personalCommissionMirrorData({ rootId: actor.rootId, clientId, ownerUid, accountId, account, verifiedLink: iq, actorUid: actor.uid }).mirrorId,
+        accountId, ...targets[index],
         fingerprint: account.instrumentFingerprint, last4: account.last4,
         iqClientId: clientIqId, iqPartnerId: iq.iqPartnerId,
         iqBeneficiaryId: iq.iqBeneficiaryId, iqAccountId: iq.iqAccountId,
@@ -126,36 +134,11 @@ export const publishClientCommissionAllocation = onCall({ cors: true, timeoutSec
     } catch (error: any) {
       throw new HttpsError("failed-precondition", error.message || "La suma excede la comisión disponible.");
     }
-    // Create client-scoped compatibility records for the existing canonical
-    // reservation and IQ executor. Never persist full bank numbers here.
-    const mirrorPlans = accountIds.map((accountId, index) => personalCommissionMirrorData({
+    // Each of the client's beneficiaries is marked as verified for commissions. No second record is created.
+    const verifications = accountIds.map((accountId, index) => personalCommissionVerification({
       rootId: actor.rootId, clientId, ownerUid, accountId,
       account: accountSnaps[index].data()!, verifiedLink: iqSnaps[index].data()!,
-      actorUid: actor.uid,
     }));
-    const mirrorSnaps = await Promise.all(mirrorPlans.flatMap(plan => [
-      tx.get(db.doc(`clientBeneficiaries/${plan.mirrorId}`)),
-      tx.get(db.doc(`clientBeneficiaryMethods/${plan.mirrorId}`)),
-    ]));
-    mirrorPlans.forEach((plan, index) => {
-      const existingBeneficiary = mirrorSnaps[2 * index].data();
-      const existingMethod = mirrorSnaps[2 * index + 1].data();
-      for (const old of [existingBeneficiary, existingMethod]) {
-        if (old && (old.rootId !== actor.rootId || String(old.clientId || old.clienteId) !== clientId ||
-          old.sourceType !== "PERSONAL_COMMISSION" || old.personalCommissionAccountId !== accountIds[index])) {
-          throw new HttpsError("failed-precondition", "Conflicto con un destino bancario existente.");
-        }
-      }
-      if (!existingBeneficiary) tx.create(db.doc(`clientBeneficiaries/${plan.mirrorId}`), {
-        ...plan.beneficiary, createdAt: stamp(), updatedAt: stamp(),
-      });
-      if (!existingMethod) tx.create(db.doc(`clientBeneficiaryMethods/${plan.mirrorId}`), {
-        ...plan.method, createdAt: stamp(), updatedAt: stamp(),
-      });
-      else tx.update(db.doc(`clientBeneficiaryMethods/${plan.mirrorId}`), {
-        ...plan.method, updatedAt: stamp(),
-      });
-    });
     const oldVersion = Number(previous.data()?.version || 0);
     if (oldVersion !== expectedVersion) throw new HttpsError("aborted", "La configuración cambió; recarga antes de publicar.");
     const version = oldVersion + 1;
@@ -167,6 +150,9 @@ export const publishClientCommissionAllocation = onCall({ cors: true, timeoutSec
       referenceRemainingMinor: calculation.remainingMinor, referenceContractRateBps: earning.contractRateBps,
       createdBy: actor.uid, updatedBy: actor.uid, updatedAt: stamp(),
     };
+    verifications.forEach((verification, index) => {
+      tx.update(db.doc(`clientBeneficiaryMethods/${targets[index].methodId}`), { ...verification.fields, updatedAt: stamp() });
+    });
     tx.set(ref, payload);
     tx.create(db.doc(`clientCommissionAllocationHistory/${key}__v${version}`), {
       ...payload, configurationId: key, recordedAt: stamp(),

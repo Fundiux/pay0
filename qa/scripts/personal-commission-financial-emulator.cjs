@@ -52,7 +52,7 @@ const service = load("personalEarningDistribution", {
 const now = Date.now(), rootId = "qa-root", clientId = "qa-client";
 const ownerUid = rootId, actorUid = rootId, paymentId = "qa-payment", accountId = "qa-account";
 const financialSnapshotId = "qa-financial-snapshot", fingerprint = "fingerprint-qa-only";
-const methodId = mirror.personalCommissionMirrorId(rootId, clientId, ownerUid, accountId);
+const methodId = "cbm_qa_internal_method";
 const eventHash = mirror.personalCommissionIqEvidence({
   rootId, despachoId: "qa-despacho", profileId: "qa-profile", clientIqId: "123",
   beneficiaryId: "456", accountId: "789", last4: "5678", operationTypeKey: "TRANSFERENCIA",
@@ -89,7 +89,7 @@ const account = { rootId, ownerUid, active: true, instrumentType: "CLABE",
   instrumentFingerprint: fingerprint, last4: "5678", bankName: "Banco prueba",
   beneficiaryName: "Titular prueba" };
 const method = { rootId, clientId, clienteId: clientId, beneficiaryId: methodId,
-  sourceType: "PERSONAL_COMMISSION", personalCommissionAccountId: accountId,
+  internalAccount: true, internalAccountId: accountId, personalCommissionAccountId: accountId,
   commissionOwnerUid: ownerUid, active: true, personalAccountFingerprint: fingerprint,
   iqEvidenceFingerprint: eventHash, bankName: "Banco prueba", masked: "••5678",
   iqBeneficiaryId: "456", iqAccountId: "789", last4: "5678",
@@ -136,11 +136,11 @@ const method = { rootId, clientId, clienteId: clientId, beneficiaryId: methodId,
   // A verified-looking IQ account must never bypass the client and instrument
   // boundaries if an existing mirror is edited or accidentally relinked.
   const methodRef = db.doc("clientBeneficiaryMethods/" + methodId);
-  await methodRef.update({ sourceType: "OTHER" });
+  await methodRef.update({ internalAccount: false });
   const wrongSource = await service.preflightPersonalEarningDistribution(params.distributionId, actorUid, now);
   assert.equal(wrongSource.status, "BLOCKED");
   assert.ok(wrongSource.legs.some(leg => leg.preflightReasons.includes("PERSONAL_IQ_DESTINATION_CHANGED")));
-  await methodRef.update({ sourceType: "PERSONAL_COMMISSION" });
+  await methodRef.update({ internalAccount: true });
   const beneficiaryRef = db.doc("clientBeneficiaries/" + methodId);
   await beneficiaryRef.update({ clientId: "another-client" });
   const wrongClient = await service.preflightPersonalEarningDistribution(params.distributionId, actorUid, now);

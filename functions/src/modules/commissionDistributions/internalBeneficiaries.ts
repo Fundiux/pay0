@@ -83,6 +83,10 @@ async function enableInClient(account: Account, clientId: string, owner: Record<
   });
 }
 
+/** The beneficiary this account is in a client. Commissions pay it directly. */
+export const internalMethodQuery = (clientId: string, accountId: string) =>
+  db.collection("clientBeneficiaryMethods").where("clientId", "==", clientId).where("internalAccountId", "==", accountId).limit(2);
+
 /** Only turns off the copies this registry created; an account the client already had stays, still marked internal. */
 async function disableCopies(copies: FirebaseFirestore.QueryDocumentSnapshot[]) {
   for (const copy of copies) {

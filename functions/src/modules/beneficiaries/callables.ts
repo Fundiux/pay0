@@ -856,6 +856,13 @@ async function getMethodForWrite(methodId: string, rootId: string) {
   return { ref, snap, data, beneficiaryId, beneficiary, clientId: methodClientId };
 }
 
+// The number of a user's own account is what keeps its receipts inside; it is only changed from Mi cuenta.
+function assertNotInternalMethod(method: any) {
+  if (method?.internalAccount === true) {
+    throw new HttpsError("failed-precondition", "Esta cuenta es de un usuario y se administra en Mi cuenta > Beneficiarios.");
+  }
+}
+
 async function listMethodsForBeneficiary(beneficiaryId: string) {
   const snap = await db
     .collection("clientBeneficiaryMethods")
@@ -988,6 +995,7 @@ export const replaceClientBeneficiaryMethod = onCall(
     }
 
     const method = await getMethodForWrite(methodId, rootId);
+    assertNotInternalMethod(method.data);
     const methodHasMovements = await hasMethodMovements(methodId);
 
     if (!methodHasMovements) {
@@ -1166,6 +1174,7 @@ export const updateClientBeneficiaryMethod = onCall(
     }
 
     const method = await getMethodForWrite(methodId, rootId);
+    assertNotInternalMethod(method.data);
     await assertNoMethodMovements(methodId);
 
     const prepared = buildMethodPayload(request.data || {});
