@@ -230,6 +230,32 @@ async function main() {
   await scan(now + 150 * 60000);
   same((await activeReceipts(killed.id)).length, 1, "Resumes after the switch is released");
 
+  // --- Recovered history older than the window has its own pass -----------------------
+  const rootB = `${prefix}-rootb`, ownerB = `${prefix}-ownerb`;
+  await db.doc(`users/${ownerB}`).set({ uid: ownerB, role: "admin", rootId: rootB, active: true, username: "DUENO B" });
+  await db.doc(`clients/${prefix}-client-b`).set({ rootId: rootB, adminId: ownerB, nombre: "CLIENTE B", active: true });
+  const longAgo = Timestamp.fromMillis(Date.UTC(2025, 5, 1));
+  const old = [];
+  for (let i = 0; i < domain.RECEIPT_BACKLOG_PER_RUN + 2; i++) {
+    const item = await seed({ rootId: rootB, adminId: ownerB, clientId: `${prefix}-client-b`, clienteId: `${prefix}-client-b`, createdBy: "system:iq-daily-sync", createdAt: longAgo, iqGenerationUpdatedAt: longAgo,
+      source: "IQ_IMPORT", importMode: "DAILY_SYNC", importVersion: 1, importRunId: `iqdispersion-${prefix}-${i}`, canonicalIqGroupId: "iq-group-pay0", canonicalIqProfileId: "bEGPMuplqNHMZ3lvYkeb", originalIqEntityId: String(90000 + i) });
+    await db.doc(`clientDispersionLegs/${item.id}-leg`).delete();
+    old.push(item);
+  }
+  const imported = async () => { let total = 0; for (const item of old) total += (await db.collection("uploads").where("rootId", "==", rootB).where("dispersionId", "==", item.id).where("active", "==", true).get()).size; return total; };
+  const backlog = async (at) => { await new Promise((resolve) => setTimeout(resolve, 1300)); return auto.runIqReceiptBacklogScan(rootB, at); };
+  const recentPass = await (async () => { await new Promise((resolve) => setTimeout(resolve, 1300)); return auto.runIqDispersionReceiptScan(rootB, Date.now()); })();
+  same(recentPass.handled, 0, "The recent pass does not reach old history");
+  const first = await backlog(Date.now());
+  same(first.handled, domain.RECEIPT_BACKLOG_PER_RUN, "One limited batch");
+  same(await imported(), domain.RECEIPT_BACKLOG_PER_RUN, "Its receipts are stored");
+  const second = await backlog(Date.now());
+  same(second.handled, 2, "The next run resumes where it stopped");
+  same(await imported(), old.length, "Every old receipt arrives once");
+  const third = await backlog(Date.now());
+  same(third.handled, 0, "Nothing is searched twice");
+  same(await imported(), old.length, "And nothing is duplicated");
+
   console.log(`dispersion-iq-receipt-auto-emulator: ${checks} checks passed`);
 }
 

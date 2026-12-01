@@ -10,7 +10,8 @@ import { importIqDispersionReceiptCore } from "./iqReceiptImport";
 import { isIqDailySyncImport } from "../iq/historicalImportGuard";
 import {
   RECEIPT_AUTO_EXPIRE_PER_RUN, RECEIPT_AUTO_MAX_PER_ROOT, RECEIPT_AUTO_PAGE_SIZE, RECEIPT_AUTO_RECHECK_MS, RECEIPT_AUTO_WINDOW_MS,
-  decideReceiptAuto, receiptAutoFolio,
+  RECEIPT_BACKLOG_ADMISSION_CEILING, RECEIPT_BACKLOG_MAX_ATTEMPTS, RECEIPT_BACKLOG_PAGE_SIZE, RECEIPT_BACKLOG_PER_RUN, RECEIPT_BACKLOG_RECHECK_MS,
+  decideReceiptAuto, decideReceiptBacklog, receiptAutoFolio,
 } from "./iqReceiptAutoDomain";
 
 if (!admin.apps.length) admin.initializeApp();
@@ -44,7 +45,7 @@ async function buildRecoveredReceiptAuth(rootId: string, principal: Record<strin
   return { uid, role, rootId, username: clean(user.username || user.displayName || user.name) || uid };
 }
 
-export async function processDispersionReceipt(rootId: string, dispersionId: string, principal: Record<string, unknown>, nowMs: number): Promise<ItemResult> {
+export async function processDispersionReceipt(rootId: string, dispersionId: string, principal: Record<string, unknown>, nowMs: number, options: { backlog?: boolean } = {}): Promise<ItemResult> {
   const ref = db.doc(`clientDispersions/${dispersionId}`);
   const folio = receiptAutoFolio(principal);
   const auth = isIqDailySyncImport(principal)
@@ -59,6 +60,7 @@ export async function processDispersionReceipt(rootId: string, dispersionId: str
     rootId, process: "DISPERSION_RECEIPT", partition: "IQ", operationType: "DISPERSION_RECEIPT_IMPORT",
     operationId: dispersionId, idempotencyKey: `${dispersionId}:${folio}:${slot}`,
     origin: "AUTOMATIC", technicalOrigin: "SCHEDULER", externalTarget: "IQ",
+    ...(options.backlog ? { admissionCeiling: RECEIPT_BACKLOG_ADMISSION_CEILING } : {}),
   }, async () => {
     try {
       return await importIqDispersionReceiptCore({ auth, dispersionId, source: "AUTOMATIC" });
@@ -66,6 +68,7 @@ export async function processDispersionReceipt(rootId: string, dispersionId: str
       throw toSafetyError(error);
     }
   });
+  if (!run.admitted && run.reason === "WINDOW_BUDGET") return "STOP";
   if (!run.admitted) return run.reason === "KILL_SWITCH" ? "STOP" : run.reason === "QUARANTINED" || run.reason === "OUTCOME_UNKNOWN" ? "REVIEW" : "RETRY";
   const outcome = (run as { value?: { status: string } }).value;
   if (!outcome) {
@@ -116,7 +119,8 @@ export async function runIqDispersionReceiptScan(rootId: string, nowMs = Date.no
   const stale = await db.collection("clientDispersions").where("rootId", "==", rootId).where("iqReceiptAutoStatus", "==", "WAITING")
     .where("iqGenerationUpdatedAt", "<", cutoff).limit(RECEIPT_AUTO_EXPIRE_PER_RUN).get();
   for (const doc of stale.docs) {
-    if (decideReceiptAuto(doc.data(), rootId, nowMs).action !== "EXPIRED") continue;
+    // Recovered ones have their own attempts limit; their age says nothing about the search.
+    if (isIqDailySyncImport(doc.data()) || decideReceiptAuto(doc.data(), rootId, nowMs).action !== "EXPIRED") continue;
     await giveUp(rootId, doc.id, doc.data());
     counts.EXPIRED = (counts.EXPIRED || 0) + 1;
   }
@@ -159,6 +163,46 @@ export async function runIqDispersionReceiptScan(rootId: string, nowMs = Date.no
   return { scanned: snap.docs.length, handled, counts, stopped, cursorHeld: holdCursor };
 }
 
+/** One batch of the recovered dispersions older than the recent window. Resumes from its saved position and starts over at the end. */
+export async function runIqReceiptBacklogScan(rootId: string, nowMs = Date.now()) {
+  const configRef = db.collection("iqIntegrationConfigs").doc(rootId);
+  const runtime = ((await configRef.get()).data()?.automationRuntime?.receiptBacklog || {}) as Record<string, unknown>;
+  const cursorId = clean(runtime.cursorId);
+  let query = db.collection("clientDispersions").where("rootId", "==", rootId).where("source", "==", "IQ_IMPORT")
+    .orderBy(admin.firestore.FieldPath.documentId()).limit(RECEIPT_BACKLOG_PAGE_SIZE);
+  if (cursorId) query = query.startAfter(cursorId);
+  const snap = await query.get();
+  const counts: Record<string, number> = {};
+  let handled = 0, resumeAfter = cursorId, finishedPage = true;
+  for (const doc of snap.docs) {
+    const principal = doc.data();
+    if (!isIqDailySyncImport(principal) || decideReceiptBacklog(principal, rootId, nowMs).action !== "CHECK") { resumeAfter = doc.id; continue; }
+    if (handled >= RECEIPT_BACKLOG_PER_RUN) { finishedPage = false; break; }
+    if (handled > 0) await new Promise((resolve) => setTimeout(resolve, ITEM_SPACING_MS));
+    handled += 1;
+    let result: ItemResult;
+    try {
+      result = await processDispersionReceipt(rootId, doc.id, principal, nowMs, { backlog: true });
+    } catch (error) {
+      console.error("IQ_DISPERSION_RECEIPT_ITEM_ERROR", { rootId, dispersionId: doc.id, message: error instanceof Error ? error.message.slice(0, 160) : "UNKNOWN" });
+      result = "RETRY";
+    }
+    counts[result] = (counts[result] || 0) + 1;
+    // Out of turns or a network failure: this one is read again next run.
+    if (result === "STOP" || result === "RETRY") { finishedPage = false; break; }
+    resumeAfter = doc.id;
+    if (result === "NOT_AVAILABLE") {
+      const attempts = Number(principal.iqReceiptAutoAttempts || 0) + 1;
+      if (attempts >= RECEIPT_BACKLOG_MAX_ATTEMPTS) { await giveUp(rootId, doc.id, principal); counts.EXPIRED = (counts.EXPIRED || 0) + 1; }
+      else await doc.ref.set({ iqReceiptAutoNextCheckAt: new Date(nowMs + RECEIPT_BACKLOG_RECHECK_MS) }, { merge: true });
+    }
+  }
+  const reachedEnd = finishedPage && snap.docs.length < RECEIPT_BACKLOG_PAGE_SIZE;
+  await configRef.set({ automationRuntime: { receiptBacklog: { cursorId: reachedEnd ? null : resumeAfter || null, lastHandledCount: handled, updatedAt: FieldValue.serverTimestamp() } } }, { merge: true });
+  console.log("IQ_DISPERSION_RECEIPT_BACKLOG_SUMMARY", JSON.stringify({ read: snap.docs.length, handled, counts, reachedEnd }));
+  return { read: snap.docs.length, handled, counts, reachedEnd };
+}
+
 export const processIqDispersionReceipts = onSchedule(
   {
     schedule: "every 5 minutes",
@@ -176,6 +220,8 @@ export const processIqDispersionReceipts = onSchedule(
     for (const [rootId, rootConfig] of enabledRoots) {
       const inWindow = evaluateIqOperatingWindow(rootConfig, new Date(), "RECONCILIATION").allowed;
       const result = await runIqDispersionReceiptScan(rootId, Date.now(), { recoveredOnly: !inWindow });
+      // Recovered history is read at any hour, after the recent ones.
+      if (!result.stopped) await runIqReceiptBacklogScan(rootId).catch((error) => console.error("IQ_DISPERSION_RECEIPT_BACKLOG_FAILED", { rootId, message: error instanceof Error ? error.message.slice(0, 160) : "UNKNOWN" }));
       await db.collection("iqQueueRuns").doc(`dispersion-receipt-${rootId}-${Date.now()}`).set({
         type: "DISPERSION_RECEIPT_IMPORT", rootId, ...result, createdAt: FieldValue.serverTimestamp(),
       }).catch(() => undefined);

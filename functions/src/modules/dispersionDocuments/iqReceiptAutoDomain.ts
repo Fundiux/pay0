@@ -50,3 +50,20 @@ export function decideReceiptAuto(principal: Record<string, unknown>, rootId: st
   if (receiptAutoMillis(principal.iqReceiptAutoNextCheckAt) > nowMs) return { action: "SKIP", reason: "WAITING_NEXT_CHECK" };
   return { action: "CHECK" };
 }
+
+// Dispersions recovered from IQ keep their original date, so most are older than the window above and were never
+// searched. They are read in their own pass: in batches, once a day while IQ has nothing, and a limited number of times.
+export const RECEIPT_BACKLOG_PAGE_SIZE = 200;
+export const RECEIPT_BACKLOG_PER_RUN = 8;
+export const RECEIPT_BACKLOG_RECHECK_MS = 24 * 60 * 60 * 1000;
+export const RECEIPT_BACKLOG_MAX_ATTEMPTS = 5;
+/** Kept under the safety runtime's volume breaker (20 admissions in 10 minutes), which also counts the recent ones. */
+export const RECEIPT_BACKLOG_ADMISSION_CEILING = 18;
+
+export function decideReceiptBacklog(principal: Record<string, unknown>, rootId: string, nowMs: number): ReceiptAutoDecision {
+  const since = receiptAutoMillis(principal.iqGenerationUpdatedAt);
+  if (since <= 0) return { action: "SKIP", reason: "NO_GENERATION_TIME" };
+  if (nowMs - since <= RECEIPT_AUTO_WINDOW_MS) return { action: "SKIP", reason: "INSIDE_RECENT_WINDOW" };
+  // The same conditions as a recent one, apart from its age.
+  return decideReceiptAuto({ ...principal, iqGenerationUpdatedAt: nowMs }, rootId, nowMs);
+}

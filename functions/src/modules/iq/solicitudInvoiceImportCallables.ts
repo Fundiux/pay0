@@ -1,4 +1,5 @@
 import { selectDueInvoiceJobs } from "./invoiceQueueSelection";
+import { NO_INVOICE_REVIEW_STATUS, RECOVERED_QUEUE_PER_RUN, isNoInvoiceAnswer, noInvoiceDecision, takeEvenly } from "./recoveredInvoiceQueue";
 import { evaluateIqDispatchGate } from "../dispatches/iqGate";
 import { isIqDailySyncImport } from "./historicalImportGuard";
 import { DEFAULT_IQ_ERP_URL } from "./config";
@@ -43,7 +44,7 @@ const IQ_INVOICE_IMPORT_VERSION = "IQ-INVOICE-IMPORT-1";
 const PROFILE_LOCK_MS = 15 * 60 * 1000;
 const MAX_JOBS_PER_RUN = 30;
 const MAX_JOBS_PER_PROFILE = 10;
-const MAX_RECOVERED_JOBS_PER_RUN = 10;
+const MAX_RECOVERED_JOBS_PER_RUN = 20;
 /** The whole active queue is read, so no job can stay out of reach. */
 const MAX_ACTIVE_JOBS_READ = 3000;
 const CONFIG_NOT_READY_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -1232,6 +1233,10 @@ async function rescheduleJob(input: {
   status?: string;
 }): Promise<void> {
   const attemptCount = input.job.attemptCount + 1;
+  if (isRecoveredInvoiceMarker(input.job.marker) && isNoInvoiceAnswer(input.error)) {
+    await recordNoInvoiceAnswer(input.job, attemptCount);
+    return;
+  }
   const nextRunAt = nextInvoiceRunAt(input.config, attemptCount, new Date(), isRecoveredInvoiceMarker(input.job.marker));
   const classifiedError = input.error ? classifyIqInvoiceErrorMessage(input.error) : "";
   const errorCode = classifiedError ? getIqInvoiceErrorCode(classifiedError) : null;
@@ -1252,6 +1257,17 @@ async function rescheduleJob(input: {
     iqInvoiceNextCheckAt: Timestamp.fromDate(nextRunAt),
     iqInvoiceUpdatedAt: FieldValue.serverTimestamp(),
   }, { merge: true });
+}
+
+async function recordNoInvoiceAnswer(job: IqInvoiceJob, attemptCount: number): Promise<void> {
+  const decision = noInvoiceDecision(Number(asRecord((await job.ref.get()).data()).noInvoiceAnswers) || 0, Date.now());
+  const status = decision.review ? NO_INVOICE_REVIEW_STATUS : "WAITING";
+  const message = decision.review
+    ? `IQ respondió ${decision.answers} veces que la solicitud no tiene factura. Revisar en IQ.`
+    : "IQ responde que la solicitud no tiene factura. Se vuelve a pedir mañana.";
+  const nextRunAt = decision.nextRunAtMs ? Timestamp.fromMillis(decision.nextRunAtMs) : null;
+  await job.ref.set({ status, attemptCount, noInvoiceAnswers: decision.answers, lastAttemptAt: FieldValue.serverTimestamp(), lastError: message, lastErrorCode: "IQ_INVOICE_NOT_IN_IQ", nextRunAt, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await db.collection("solicitudes").doc(job.solicitudId).set({ iqInvoiceImportStatus: status, iqInvoiceImportAttemptCount: attemptCount, iqInvoiceImportLastError: message, iqInvoiceImportLastErrorCode: "IQ_INVOICE_NOT_IN_IQ", iqInvoiceNextCheckAt: nextRunAt, iqInvoiceUpdatedAt: FieldValue.serverTimestamp() }, { merge: true });
 }
 
 async function processJob(input: { job: IqInvoiceJob; config: IqOperatingCalendarConfig; profile: { username: string; password: string; erpUrl: string } }): Promise<string> {
@@ -1973,6 +1989,46 @@ function isInvoiceJobActive(job: Record<string, unknown>): boolean {
   return !nextRunAtMs || nextRunAtMs > Date.now() || status === "QUEUED" || status === "RUNNING" || status === "PROCESSING";
 }
 
+/**
+ * Queues the invoices of solicitudes recovered from IQ that never got a download job, shared between IQ users.
+ * It only writes queue entries; one that already has a job, whatever its state, is left as it is.
+ */
+export async function queueRecoveredInvoices(limit = RECOVERED_QUEUE_PER_RUN): Promise<{ pending: number; queued: number; withoutIqData: number }> {
+  const [solicitudes, jobs] = await Promise.all([
+    db.collection("solicitudes").where("source", "==", "IQ_IMPORT").get(),
+    db.collection("iqInvoiceJobs").select().get(),
+  ]);
+  const hasJob = new Set(jobs.docs.map((doc) => doc.id));
+  let withoutIqData = 0;
+  const candidates = solicitudes.docs.flatMap((doc) => {
+    const row = asRecord(doc.data());
+    if (!isIqDailySyncImport(row) || cleanText(row.invoiceStatus).toUpperCase() !== "INVOICED" || hasInvoiceImportedFlag(row)) return [];
+    if (hasJob.has(getQueueRef(doc.id).id) || cleanText(row.iqInvoiceAutoDiscoveryStatus) === "SKIPPED_DOCUMENTS_ALREADY_PRESENT") return [];
+    if (["RECHAZADA", "CANCELADA", "ELIMINADA"].includes(cleanText(row.status).toUpperCase())) return [];
+    const rootId = cleanText(row.rootId), iqFolio = cleanText(row.iqId ?? row.originalIqEntityId), profileId = cleanText(row.canonicalIqProfileId);
+    if (!rootId || !iqFolio || !profileId) { withoutIqData += 1; return []; }
+    return [{ doc, row, rootId, iqFolio, profileId }];
+  });
+  let queued = 0;
+  for (const item of takeEvenly(candidates, (candidate) => candidate.profileId, limit)) {
+    const solicitudId = item.doc.id;
+    if (await hasActiveInvoiceDocuments({ rootId: item.rootId, solicitudId })) {
+      await item.doc.ref.set({ iqInvoiceAutoDiscoveryStatus: "SKIPPED_DOCUMENTS_ALREADY_PRESENT", iqInvoiceSyncUpdatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      continue;
+    }
+    const createdAt = new Date(timestampMillis(item.row.createdAt) || Date.now());
+    await enqueueIqInvoiceImportJob({
+      solicitudId, solicitudFolio: cleanText(item.row.folio) || solicitudId, rootId: item.rootId, profileId: item.profileId, profileAlias: cleanText(item.row.iqProfileAlias),
+      marker: `IQ_IMPORT:${item.iqFolio}`, iqFolio: item.iqFolio, targetDateIso: normalizeIsoDate(item.row.iqTargetDateIso) || dateIsoInTimeZone(createdAt, DEFAULT_IQ_TIME_ZONE),
+      amount: Number(item.row.monto ?? 0) || 0, requestedBy: "system", reason: "AUTO_MAINTENANCE_EXISTING_IQ_FOLIO_MISSING_INVOICE", nextRunAt: new Date(),
+    });
+    await item.doc.ref.set({ iqInvoiceAutoDiscoveryStatus: "QUEUED_INVOICE_IMPORT", iqInvoiceNextCheckAt: Timestamp.now(), iqInvoiceSyncUpdatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    queued += 1;
+  }
+  console.log("IQ_INVOICE_RECOVERED_QUEUE_SUMMARY", JSON.stringify({ pending: candidates.length, queued, withoutIqData }));
+  return { pending: candidates.length, queued, withoutIqData };
+}
+
 async function discoverIqWorkCandidatesOnce(): Promise<IqWorkDiscoveryResult> {
   const stateRef = db.collection("iqAutomationState").doc(IQ_WORK_DISCOVERY_STATE_ID);
   const stateSnap = await stateRef.get();
@@ -2009,7 +2065,7 @@ async function discoverIqWorkCandidatesOnce(): Promise<IqWorkDiscoveryResult> {
     // A solicitud recovered from IQ by the daily sync has no PAY0 creation record: its IQ id and canonical profile identify the invoice.
     const recovered = isIqDailySyncImport(solicitud) && cleanText(solicitud.invoiceStatus).toUpperCase() === "INVOICED";
     const iqFolio = recovered ? cleanText(solicitud.iqId ?? solicitud.originalIqEntityId) : cleanText(solicitud.iqFolio ?? solicitud.iqId);
-    if (recovered) recoveredStats.seen += 1;
+    if (recovered) { skipped += 1; skippedByReason.RECOVERED_HAS_OWN_PASS = (skippedByReason.RECOVERED_HAS_OWN_PASS ?? 0) + 1; continue; }
 
     if (!rootId || !iqFolio) {
       skipped += 1;
@@ -2172,6 +2228,7 @@ export const discoverIqWorkCandidates = onSchedule(
       return;
     }
 
+    await queueRecoveredInvoices().catch((error) => console.error("IQ_INVOICE_RECOVERED_QUEUE_FAILED", JSON.stringify({ message: (error instanceof Error ? error.message : String(error)).slice(0, 160) })));
     const result = await discoverIqWorkCandidatesOnce();
     await db.collection("iqQueueRuns").doc(`iq-work-discovery-${Date.now()}`).set({
       type: "IQ_WORK_DISCOVERY",
@@ -2226,6 +2283,7 @@ export const processIqInvoiceImportQueue = onSchedule(
           id: job.id,
           recovered: isRecoveredInvoiceMarker(job.marker),
           nextRunAtMs: timestampMillis(dataById.get(job.id)?.nextRunAt) || 0,
+          lane: job.profileId,
           inWindow: rootInWindow.get(job.rootId) === true,
           job,
         })),
