@@ -944,6 +944,10 @@
     {
       "commit": "34d0b30e",
       "capability": "Las comisiones pagan al beneficiario interno del cliente, sin espejos pcm_"
+    },
+    {
+      "commit": "d2b36e22",
+      "capability": "Una cuenta se liga en IQ una vez y la liga se copia a todos los clientes sin consultar IQ"
     }
   ],
   "requiredText": [
