@@ -960,6 +960,18 @@
     {
       "commit": "99032e51",
       "capability": "Mi cuenta acepta tarjetas AMEX de 15 digitos al cifrar e identificar la cuenta"
+    },
+    {
+      "commit": "6d4bb50f",
+      "capability": "Cuentas canceladas en IQ quedan como Cancelada en IQ y no se usan para dispersiones nuevas"
+    },
+    {
+      "commit": "2f800efb",
+      "capability": "La sincronizacion diaria aplica varias aplicaciones IQ nuevas a una misma factura importada"
+    },
+    {
+      "commit": "575ff0f4",
+      "capability": "Pagos importados de IQ resuelven su perfil de origen y mantienen aplicado/disponible al aplicarse en PAY0"
     }
   ],
   "requiredText": [
