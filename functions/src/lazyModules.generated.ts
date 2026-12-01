@@ -240,6 +240,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   logAuthEventCallable: { module: "./modules/activityLog/callables", export: "logAuthEventCallable" },
   logUnauthorizedRouteAttempt: { module: "./modules/activityLog/callables", export: "logUnauthorizedRouteAttempt" },
   loginWithUsername: { module: "./modules/users/loginIdentity", export: "loginWithUsername" },
+  manageClientCommissionAgents: { module: "./modules/commissionAgents/callables", export: "manageClientCommissionAgents" },
   manageP4HistoricalIqImport: { module: "./modules/iqHistoricalImport/service", export: "manageP4HistoricalIqImport" },
   manualLinkPagoIqDeposit: { module: "./modules/iq/pagoDepositCallables", export: "manualLinkPagoIqDeposit" },
   manualLinkPagoIqDepositHttp: { module: "./modules/iq/pagoDepositCallables", export: "manualLinkPagoIqDepositHttp" },

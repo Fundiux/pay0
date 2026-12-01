@@ -6,6 +6,7 @@
 // allowed waits the same way. A user with nothing saved sends every type to every client.
 import type { Firestore } from "firebase-admin/firestore";
 import { isDispersionReceiptBlocked } from "./whatsappDeliveryDomain";
+import { isCommissionAccountDispersion } from "../commissionAgents/accountBlock";
 
 export const USER_SEND_FIELD = "userSendEnabled";
 /** Held for a user who is OFF: outside Hugo's queue, so it never crowds out other sends. */
@@ -32,7 +33,7 @@ const allowsType = (rules: UserSendRules, sourceType: string) =>
   rules.types === "ALL" || rules.types.some((key) => SELECTABLE_SEND_TYPES[key] === sourceType);
 
 export type SendGateInput = { sourceType: unknown; sourceId: unknown; clienteId: unknown; internalTeam?: unknown };
-export type SendGateBlock = { reason: "OWNER_RECEIPT_BLOCKED" | "USER_SEND_OFF"; waitingUserIds: string[] };
+export type SendGateBlock = { reason: "OWNER_RECEIPT_BLOCKED" | "COMMISSION_ACCOUNT_RECEIPT" | "USER_SEND_OFF"; waitingUserIds: string[] };
 
 /** A user-off block holds documents; group replies and BETELL's receipts are dropped instead. */
 export function holdsForUser(block: SendGateBlock | null, sourceType: unknown): boolean {
@@ -62,6 +63,7 @@ export async function sendGateBlock(db: Firestore, read: (ref: any) => Promise<a
     if (sourceType === "DISPERSION_COMPROBANTE") {
       const method = await data("clientBeneficiaryMethods", clean(dispersion?.methodId));
       if (isDispersionReceiptBlocked(dispersion, client, method)) return { reason: "OWNER_RECEIPT_BLOCKED", waitingUserIds: [] };
+      if (dispersion && await isCommissionAccountDispersion(db, read, dispersion, method)) return { reason: "COMMISSION_ACCOUNT_RECEIPT", waitingUserIds: [] };
       if (clean(dispersion?.adminId)) owners.push(clean(dispersion?.adminId));
     }
     clientOwner = clean(client?.adminId || client?.createdBy);

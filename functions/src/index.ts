@@ -294,3 +294,4 @@ export { syncInternalBeneficiariesOnClient } from "./modules/commissionDistribut
 export { resolvePersonalCommissionAccountIq } from "./modules/commissionDistributions/personalAccountIqCallables";
 export { publishClientCommissionAllocation, getPublishedClientCommissionAllocation, activateClientCommissionAllocation } from "./modules/commissionDistributions/clientAllocationPublicationCallables";
 export { materializePostedClientCommissionAllocation } from "./modules/commissionDistributions/postedClientAllocationSnapshotCallables";
+export { manageClientCommissionAgents } from "./modules/commissionAgents/callables";

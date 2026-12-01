@@ -11,6 +11,7 @@ import { mergeModules, normalizeRole, isSuperAdmin } from "@/lib/roles";
 import { getClientById, type ClientItem } from "@/services/clients";
 import ClientWhatsAppGroupPicker from "@/components/whatsapp/ClientWhatsAppGroupPicker";
 import ClientEntityDocumentsPanel from "@/components/ClientEntityDocumentsPanel";
+import { ClientCommissionAgents } from "@/components/ClientCommissionAgents";
 
 type DetailTab = "resumen" | "expediente" | "papeleria" | "kyc";
 
@@ -249,6 +250,7 @@ export default function ClienteDetallePage() {
           </p>
 
           {canManageWhatsappRoute && clientId && <ClientWhatsAppGroupPicker clientId={clientId} />}
+          {clientId && <div className="mt-4"><ClientCommissionAgents clientId={clientId} /></div>}
         </div>
       )}
 
