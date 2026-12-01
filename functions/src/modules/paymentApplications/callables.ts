@@ -1435,8 +1435,28 @@ export const processIqPaymentApplicationExecution =
             .get();
         }
 
+        // Pagos already applied in PAY0 and waiting for IQ go first, so they never wait for the scan cursor to come
+        // around (a full lap is ~55 min on a root with 1,000+ pagos). Same candidate rule; the cursor scan still runs.
+        const waiting = await Promise.all(
+          ["PAY0_APPLIED_PENDING_IQ_PLAN", "PREVALIDATED"].map((status) =>
+            db.collection("pagos")
+              .where("rootId", "==", rootId)
+              .where("iqPaymentApplicationStatus", "==", status)
+              .limit(PAYMENT_APPLICATION_AUTOMATION_SCAN_PAGE_SIZE)
+              .get()
+              .then((result) => result.docs)
+              .catch((error) => {
+                console.error("IQ_PAYMENT_APPLICATION_WAITING_QUERY_FAILED", status, String((error as Error)?.message || error).slice(0, 200));
+                return [] as typeof snap.docs;
+              }),
+          ),
+        );
+        const scanDocs = new Map(
+          [...waiting.flat(), ...snap.docs].map((doc) => [doc.id, doc]),
+        );
+
         const candidates =
-          snap.docs
+          [...scanDocs.values()]
             .map((doc) => ({
               id: doc.id,
               data: {
