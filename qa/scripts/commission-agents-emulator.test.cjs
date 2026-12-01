@@ -81,6 +81,23 @@ const clabe = '012345678901234567';
   await call('super', one, { action: 'REMOVE_ACCOUNT', agentId: second.agentId, accountKey });
   assert.equal(await reason(byNumber), null);
   assert.ok((await db.collection('pay0ActivityLog').where('rootId', '==', rootId).where('event', '==', 'COMISIONISTA_CUENTA_AGREGADA').get()).size >= 2);
+  // Simulation: read only, per client terms, only posted payments; TOTAL uses the gross amount, SUBTOTAL needs a subtotal base.
+  const pay = async (id, status, posting, gross, base, despachoBase) => {
+    await db.doc(`pagos/${uid(id)}`).set({ rootId, clienteId: two, status, financialPostingStatus: posting, financialSnapshotId: uid(`snap-${id}`) });
+    await db.doc(`paymentFinancialSnapshots/${uid(`snap-${id}`)}`).set({ rootId, clienteId: two, pagoId: uid(id), grossAmount: gross, baseAmount: base,
+      assignmentSnapshot: { despachoCost: { calculationBaseType: despachoBase } }, createdAt: admin.firestore.Timestamp.now() });
+  };
+  await pay('p-ok', 'CONCILIADO', 'POSTED', 11600, 10000, 'TOTAL');
+  await pay('p-pending', 'PENDIENTE', 'NONE', 5000, 4000, 'TOTAL');
+  const before = (await db.collection('pagos').get()).size;
+  const sim = await call('creator', two, { action: 'SIMULATE' });
+  assert.equal(sim.payments.length, 1, 'only posted payments');
+  assert.equal(sim.payments[0].lines[0].commission, 464, '4% of the total 11600');
+  assert.deepEqual(sim.totals.map(row => row.commission), [464]);
+  await call('admin', one, { action: 'ASSIGN', agentId: agent.agentId, percent: 2.5, base: 'SUBTOTAL' });
+  assert.equal(sim.payments[0].lines.length, 1);
+  assert.equal((await db.collection('pagos').get()).size, before, 'the simulation writes nothing');
+  await assert.rejects(() => call('otherOperator', two, { action: 'SIMULATE' }), e => e.code === 'permission-denied');
   console.log(JSON.stringify({ status: 'PASS', test: 'commission-agents', emulator: true }));
   process.exit(0);
 })().catch(error => { console.error(error.stack || error); process.exit(1); });

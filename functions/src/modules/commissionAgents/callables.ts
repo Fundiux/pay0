@@ -14,6 +14,8 @@ import {
   MAX_ACCOUNTS_PER_AGENT, MAX_AGENTS_PER_CLIENT, normalizeAgentName, normalizeCommissionTerms,
 } from "./domain";
 import { accountBlockId, accountKeyOf } from "./accountBlock";
+import { simulateAgentCommission } from "./simulation";
+import { isPostedCommissionPayment } from "../commissionDistributions/domain";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -152,9 +154,46 @@ async function removeAccount(scope: Scope, data: any) {
   });
 }
 
+const SIMULATION_PAYMENTS = 200;
+
+/** Read-only: what each assigned agent would have earned on the client's posted payments. Writes nothing. */
+async function simulate(scope: Scope) {
+  const [assignment, agents, payments] = await Promise.all([
+    assignmentRef(scope).get(),
+    db.collection(AGENTS).where("rootId", "==", scope.actor.rootId).where("ownerUid", "==", scope.ownerUid).limit(300).get(),
+    db.collection("pagos").where("rootId", "==", scope.actor.rootId).where("clienteId", "==", scope.clientId).limit(SIMULATION_PAYMENTS).get(),
+  ]);
+  const terms: Record<string, any> = assignment.get("agents") || {};
+  const names = new Map(agents.docs.map((doc) => [doc.id, text(doc.get("name"))]));
+  const posted = payments.docs.filter((doc) => isPostedCommissionPayment(doc.data()));
+  const snapshots = await Promise.all(posted.map((doc) => {
+    const snapshotId = text(doc.get("financialSnapshotId"));
+    return snapshotId && !snapshotId.includes("/") ? db.doc(`paymentFinancialSnapshots/${snapshotId}`).get() : Promise.resolve(null);
+  }));
+  const rows: any[] = [];
+  const totals: Record<string, number> = {};
+  posted.forEach((doc, index) => {
+    const snapshot = snapshots[index]?.data();
+    if (!snapshot || snapshot.rootId !== scope.actor.rootId || snapshot.pagoId !== doc.id || snapshot.clienteId !== scope.clientId) return;
+    const postedAt = snapshot.createdAt?.toMillis?.() || 0;
+    const lines = Object.entries(terms).map(([agentId, term]) => {
+      const result = simulateAgentCommission(snapshot, term.base, term.percentBps);
+      if (result.status === "OK") totals[agentId] = (totals[agentId] || 0) + result.commissionMinor;
+      return { agentId, name: names.get(agentId) || "Comisionista", percent: term.percentBps / 100, base: term.base, ...(result.status === "OK" ? { baseAmount: result.baseMinor / 100, commission: result.commissionMinor / 100 } : { withoutBase: true }) };
+    });
+    rows.push({ postedAt, amount: typeof snapshot.grossAmount === "number" ? snapshot.grossAmount : null, lines });
+  });
+  rows.sort((a, b) => b.postedAt - a.postedAt);
+  return {
+    ok: true, simulation: true, truncated: payments.size >= SIMULATION_PAYMENTS, payments: rows,
+    totals: Object.entries(totals).map(([agentId, minor]) => ({ agentId, name: names.get(agentId) || "Comisionista", commission: minor / 100 })),
+  };
+}
+
 export const manageClientCommissionAgents = onCall({ cors: true, secrets: [ACCOUNT_KEY], timeoutSeconds: 60, memory: "256MiB" }, async (request) => {
   const scope = await scopeOf(request);
   const action = text(request.data?.action).toUpperCase() || "GET";
+  if (action === "SIMULATE") return simulate(scope);
   if (action === "SAVE_AGENT") await saveAgent(scope, request.data);
   else if (action === "ASSIGN") await assign(scope, request.data, false);
   else if (action === "UNASSIGN") await assign(scope, request.data, true);
