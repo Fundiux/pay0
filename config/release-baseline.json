@@ -932,6 +932,10 @@
     {
       "commit": "4ef98f0d",
       "capability": "La vista previa masiva avisa si al cliente le falta creador o numero"
+    },
+    {
+      "commit": "55eaade9",
+      "capability": "Facturas y comprobantes de registros recuperados de IQ se buscan todos, repartidos entre usuarios"
     }
   ],
   "requiredText": [
