@@ -43,7 +43,7 @@ export interface IqLinkPorts {
 export type LinkOutcome = { methodId: string; catalog: string; status: string; createState?: string | null; skipped?: string };
 
 const AUDIT_EVENT: Record<string, string> = {
-  LINKED: "IQ_BENEFICIARIO_VINCULADO", REVIEW_REQUIRED: "IQ_BENEFICIARIO_REVISION_REQUERIDA", CREATED: "IQ_BENEFICIARIO_CREADO", OUTCOME_UNKNOWN: "IQ_BENEFICIARIO_CREACION_INCIERTA",
+  LINKED: "IQ_BENEFICIARIO_VINCULADO", CANCELLED_IN_IQ: "IQ_BENEFICIARIO_CANCELADO", REVIEW_REQUIRED: "IQ_BENEFICIARIO_REVISION_REQUERIDA", CREATED: "IQ_BENEFICIARIO_CREADO", OUTCOME_UNKNOWN: "IQ_BENEFICIARIO_CREACION_INCIERTA",
 };
 const REVIEW_LABEL: Record<string, string> = {
   PARTNER_UNKNOWN: "falta el asociado IQ del cliente", ACCOUNT_IN_CATALOG: "la cuenta aparece cancelada o rechazada en IQ", OUTCOME_UNKNOWN: "no se sabe si IQ la creó",
@@ -69,11 +69,11 @@ async function writeEntry(ctx: IqLinkContext, entry: Record<string, unknown>, au
 const linked = (found: { iqBeneficiaryId: number; iqAccountId: number; iqBeneficiaryName: string }): IqLinkDecision => ({ status: "LINKED", iqBeneficiaryId: found.iqBeneficiaryId, iqAccountId: found.iqAccountId, iqBeneficiaryName: found.iqBeneficiaryName, nameDiffers: false });
 
 async function settle(ctx: IqLinkContext, decision: IqLinkDecision, source: "CATALOG" | "LIVE_LOOKUP" | "CREATED_IN_IQ", createState: string | null = null): Promise<LinkOutcome> {
-  const audited = decision.status === "LINKED" || decision.status === "REVIEW_REQUIRED";
+  const audited = decision.status === "LINKED" || decision.status === "REVIEW_REQUIRED" || decision.status === "CANCELLED_IN_IQ";
   const event = source === "CREATED_IN_IQ" && decision.status === "LINKED" ? AUDIT_EVENT.CREATED : AUDIT_EVENT[decision.status];
   const entry = buildLinkEntry({ decision, key: ctx.account.key, last4: ctx.account.last4, source, createState }, FieldValue.serverTimestamp());
   await writeEntry(ctx, entry, audited && event ? { event, status: decision.status, source, outcomeKey: `${decision.status}:${source}:${createState ?? ""}`,
-    description: decision.status === "LINKED" ? `Beneficiario vinculado con IQ (${source === "CATALOG" ? "catálogo" : source === "LIVE_LOOKUP" ? "consulta en vivo" : "creado en IQ"}), cuenta ****${ctx.account.last4}.` : reviewText(ctx.account.last4, createState) } : undefined);
+    description: decision.status === "CANCELLED_IN_IQ" ? `La cuenta ****${ctx.account.last4} está cancelada en IQ; no se usará para dispersar.` : decision.status === "LINKED" ? `Beneficiario vinculado con IQ (${source === "CATALOG" ? "catálogo" : source === "LIVE_LOOKUP" ? "consulta en vivo" : "creado en IQ"}), cuenta ****${ctx.account.last4}.` : reviewText(ctx.account.last4, createState) } : undefined);
   return { methodId: ctx.methodId, catalog: ctx.catalog, status: decision.status, createState };
 }
 

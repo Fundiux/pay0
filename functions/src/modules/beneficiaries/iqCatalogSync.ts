@@ -160,6 +160,8 @@ export async function linkMethodsToCatalog(input: { rootId: string; catalog: str
       // or a pending retry for this same account must not be downgraded by a catalog that has not caught up.
       const ownedByTrigger = existing?.key === account.key && (existing.source === "LIVE_LOOKUP" || existing.source === "CREATED_IN_IQ" || existing.source === "PROPAGATED" || !!existing.createState || existing.status === "PENDING_RETRY");
       if (ownedByTrigger && (resolved.status === "NOT_FOUND" || resolved.status === "NOT_CONCILIATED")) continue;
+      // A link made or waiting on this account is not downgraded by a catalog that shows it cancelled; a review or an old "not found" is turned into the final state.
+      if (ownedByTrigger && resolved.status === "CANCELLED_IN_IQ" && ["LINKED", "NOT_CONCILIATED", "PENDING_RETRY"].includes(String(existing?.status))) continue;
       const { iqBeneficiaryName: _name, ...decision } = resolved as Record<string, unknown>;
       // In a catalog the client uses, a first "not found" is the link trigger's to answer: written here first, it would count
       // as handled and the account would never be created.

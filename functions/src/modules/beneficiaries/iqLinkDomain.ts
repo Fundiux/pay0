@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 
-import { iqAccountKey, iqCatalogForAlias, iqLinkMatchesMethod, type IqLinkDecision } from "./iqCatalogDomain";
+import { iqAccountKey, iqCatalogForAlias, iqLinkMatchesMethod, methodAccountRef, type IqLinkDecision } from "./iqCatalogDomain";
 
 const clean = (value: unknown) => String(value ?? "").trim();
 const asRecord = (value: unknown): Record<string, any> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
@@ -129,6 +129,19 @@ export function storedIqLink(method: Record<string, unknown>, profileAlias: unkn
   if (!link || link.nameDiffers === true || !iqLinkMatchesMethod(link, method) || !/^\d+$/.test(beneficiaryId) || !/^\d+$/.test(accountId)) return {};
   if (destination && iqAccountKey(destination) !== link.key) return {};
   return { storedLink: { beneficiaryId, accountId } };
+}
+
+export const CANCELLED_IN_IQ_STATUS = "CANCELLED_IN_IQ";
+export const CANCELLED_IN_IQ_MESSAGE = "La cuenta está cancelada en IQ. Usa otra cuenta.";
+
+// A method is blocked for new dispersions when IQ lists its current account only as cancelled. With a catalog (the sending
+// profile's) only that catalog counts; without one (PAY0 creation) it counts when some catalog says so and none has it LINKED.
+export function isCancelledInIq(method: Record<string, unknown>, catalog?: string | null): boolean {
+  const key = methodAccountRef(method)?.key;
+  const entries = Object.entries(asRecord(method.iqLinksByCatalog)).map(([name, value]) => [name, asRecord(value)] as const)
+    .filter(([, entry]) => !!key && entry.key === key);
+  if (catalog) return entries.some(([name, entry]) => name === catalog && clean(entry.status) === CANCELLED_IN_IQ_STATUS);
+  return entries.some(([, entry]) => clean(entry.status) === CANCELLED_IN_IQ_STATUS) && !entries.some(([, entry]) => clean(entry.status) === "LINKED");
 }
 
 // "READY" (white) only when IQ has the account reconciled: a stored link for this profile's catalog that still

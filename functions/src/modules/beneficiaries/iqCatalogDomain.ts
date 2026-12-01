@@ -46,12 +46,14 @@ export function rowsOfPartner<T extends { partnerId?: unknown }>(rows: T[], part
 export type IqLinkDecision =
   | { status: "LINKED"; iqBeneficiaryId: number; iqAccountId: number; iqBeneficiaryName: string; nameDiffers: boolean }
   | { status: "REVIEW_REQUIRED"; candidates: number[] }
-  | { status: "NOT_CONCILIATED" | "NOT_FOUND" };
+  | { status: "NOT_CONCILIATED" | "NOT_FOUND" | "CANCELLED_IN_IQ" };
 
 // The same account under several beneficiaries goes to a person unless the name settles it. When two or more of them carry
 // PAY0's name (case and accents aside) under one associate, they are IQ duplicates: the newest one is used (owner, 2026-11-28).
 export function resolveIqLink(beneficiaryName: unknown, rows: IqCatalogRow[]): IqLinkDecision {
   const active = rows.filter(row => normalizeIqName(row.conciliationStatus) === "CONCILIADO");
+  // Owner 2026-12-01: an account IQ lists only as cancelled is final. It is not created again, not linked and not sent to review.
+  if (!active.length && rows.length && rows.every(row => normalizeIqName(row.conciliationStatus) === "CANCELADO")) return { status: "CANCELLED_IN_IQ" };
   if (!active.length) return { status: rows.some(row => normalizeIqName(row.conciliationStatus) !== "CANCELADO" && normalizeIqName(row.conciliationStatus) !== "RECHAZADO") ? "NOT_CONCILIATED" : "NOT_FOUND" };
   const wanted = normalizeIqName(beneficiaryName);
   const sameName = active.filter(row => normalizeIqName(row.beneficiaryName) === wanted);

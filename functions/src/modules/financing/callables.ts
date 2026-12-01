@@ -23,6 +23,7 @@ import { buildCanonicalFolio,
   nextSequenceTx } from "../sequences/service";
 import { requireClientOperationalAccess, getCurrentClientDelegationAccess } from "../clientDelegations/access";
 import { assertClientAcceptsNewOperations } from "../clients/mergeGuard";
+import { CANCELLED_IN_IQ_MESSAGE, isCancelledInIq } from "../beneficiaries/iqLinkDomain";
 import { logActivity,
   logActivityTx } from "../../utils/logActivity";
 import { assertAuthorized, normalizeRole } from "../../utils/authGuard";
@@ -502,6 +503,9 @@ export const createClientDispersion = onCall(
     }
     if (method.rootId && String(method.rootId).trim() !== rootId) {
       throw new HttpsError("permission-denied", "Metodo fuera de alcance.");
+    }
+    if (isCancelledInIq(method)) {
+      throw new HttpsError("failed-precondition", CANCELLED_IN_IQ_MESSAGE);
     }
 
     const methodTipo = String(method.tipo || "").trim() || null;
@@ -1496,6 +1500,17 @@ export const createClientDispersionsMassive = onCall(
               });
             }
           }
+        }
+
+        const existingMethod = (existingMethodsByBeneficiaryId.get(beneficiaryId) || []).find((item) => item.id === methodId);
+        if (existingMethod && isCancelledInIq(existingMethod)) {
+          skippedRows.push({
+            rowNumber: candidate.rowNumber,
+            nombre: candidate.beneficiaryName,
+            amount: candidate.amount,
+            reason: CANCELLED_IN_IQ_MESSAGE,
+          });
+          continue;
         }
 
         if (beneficiaryWasCreated) beneficiariesCreated += 1;

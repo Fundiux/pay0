@@ -285,6 +285,49 @@ const link = async (methodId, nowMs) => (await linkOrCreateMethod({ methodId, po
   await db.doc(`clientBeneficiaries/${r7b.benId}`).delete();
   eq((await link(r7b.methodId)).skipped, "NO_IQ_CLIENT_LINK", "cliente sin vínculo IQ: ni se lee el beneficiario");
 
+  // R8. owner 2026-12-01: an account IQ lists only as cancelled is final: not created, not linked, not a review, blocked for dispersions
+  const r8 = await setup("r8");
+  await catalogRow(r8.clabe, 9100, 910, "Juan Perez", "Cancelado", 1);
+  reset();
+  const o8 = await link(r8.methodId);
+  eq(o8.status, "CANCELLED_IN_IQ", "cuenta cancelada en IQ: estado final");
+  eq([calls.create, calls.lookup, calls.find], [0, 0, 0], "no se da de alta ni se consulta IQ");
+  const e8 = await rawEntry(r8.methodId);
+  eq([e8.status, e8.iqAccountId, e8.createState], ["CANCELLED_IN_IQ", undefined, undefined], "sin ids ni estado de revisión");
+  eq((await db.collection("iqBeneficiaryCreateReservations").where("rootId", "==", rootId).get()).docs.filter(d => d.get("last4") === r8.clabe.slice(-4)).length, 0, "ninguna reserva de alta");
+  eq((await link(r8.methodId)).skipped, "UNCHANGED", "no se vuelve a evaluar");
+  // An older review for the same account is turned into the final state by the normal pass
+  const r8b = await setup("r8b");
+  await catalogRow(r8b.clabe, 9101, 911, "Juan Perez", "Cancelado", 1);
+  await db.doc(`clientBeneficiaryMethods/${r8b.methodId}`).set({ iqLinksByCatalog: { [catalog]: { status: "REVIEW_REQUIRED", candidates: [], key: iqAccountKey(r8b.clabe), last4: r8b.clabe.slice(-4), source: "CREATED_IN_IQ", createState: "ACCOUNT_IN_CATALOG" } } }, { merge: true });
+  // A link already made for another account of the same catalog is not touched by the sweep
+  const r8c = await setup("r8c");
+  await catalogRow(r8c.clabe, 9102, 912, "Juan Perez", "Cancelado", 1);
+  await db.doc(`clientBeneficiaryMethods/${r8c.methodId}`).set({ iqLinksByCatalog: { [catalog]: { status: "LINKED", key: iqAccountKey(r8c.clabe), last4: r8c.clabe.slice(-4), iqBeneficiaryId: 912, iqAccountId: 9102, source: "LIVE_LOOKUP" } } }, { merge: true });
+  await db.doc(`iqBeneficiaryCatalogState/${rootId}_${catalog}`).set({ methodCursor: null }, { merge: true });
+  await linkMethodsToCatalog({ rootId, catalog, limit: 500 });
+  const e8b = await rawEntry(r8b.methodId);
+  eq([e8b.status, e8b.source, e8b.createState], ["CANCELLED_IN_IQ", "CATALOG", undefined], "la revisión previa pasa a cancelada con la pasada normal");
+  eq((await rawEntry(r8c.methodId)).status, "LINKED", "un vínculo hecho en vivo no se baja por un catálogo atrasado");
+  // Blocking rule (server): the sending profile's catalog, or any catalog when none is given and nothing is LINKED
+  const { isCancelledInIq, CANCELLED_IN_IQ_MESSAGE } = require("../../functions/lib/modules/beneficiaries/iqLinkDomain.js");
+  const m8 = { ...(await db.doc(`clientBeneficiaryMethods/${r8.methodId}`).get()).data() };
+  ok(isCancelledInIq(m8), "bloqueada en la creación de PAY0");
+  ok(isCancelledInIq(m8, catalog), "bloqueada para el perfil que la cancela");
+  eq(isCancelledInIq(m8, "iq-group-pay0"), false, "otro catálogo sin respuesta no la bloquea");
+  const withOther = { ...m8, iqLinksByCatalog: { ...m8.iqLinksByCatalog, "iq-group-pay0": { status: "LINKED", key: m8.iqLinksByCatalog[catalog].key } } };
+  eq(isCancelledInIq(withOther), false, "con otra lista ligada sigue disponible");
+  eq(isCancelledInIq(withOther, catalog), true, "pero no por el perfil que la cancela");
+  eq(isCancelledInIq({ ...m8, clabe: newClabe() }), false, "un cambio de CLABE quita el bloqueo");
+  ok(/cancelada en IQ/.test(CANCELLED_IN_IQ_MESSAGE) && /otra cuenta/.test(CANCELLED_IN_IQ_MESSAGE), "mensaje en español");
+  // The three new-dispersion paths ask the rule; the reverse sync of imported dispersions never does
+  const fs = require("node:fs"), src = p => fs.readFileSync(require("node:path").resolve(__dirname, "../../functions/src/modules", p), "utf8");
+  ok(src("financing/callables.ts").includes("isCancelledInIq(method)"), "creación en PAY0");
+  ok(src("iq/dispersionCreationCallables.ts").includes("isCancelledInIq(method, iqCatalogForAlias"), "envío a IQ");
+  for (const p of fs.readdirSync(require("node:path").resolve(__dirname, "../../functions/src/modules/iqHistoricalImport"), { recursive: true }).filter(n => String(n).endsWith(".ts"))) {
+    ok(!/isCancelledInIq/.test(src("iqHistoricalImport/" + p)), "la sincronización inversa no bloquea: " + p);
+  }
+
   console.log(`PASS vinculación de beneficiarios IQ: ${checks} verificaciones en emulador.`);
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

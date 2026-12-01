@@ -21,7 +21,8 @@ import { requireClientOperationalAccess } from "../clientDelegations/access";
 import { assertAuthorized } from "../../utils/authGuard";
 import { decideIqDispersionExecutionAccess } from "./dispersionExecutionAccess";
 import { assertIqIdentityInvariant, resolveEffectiveIqIdentity } from "./originIdentity";
-import { iqLinkReadiness, storedIqLink } from "../beneficiaries/iqLinkDomain";
+import { CANCELLED_IN_IQ_MESSAGE, iqLinkReadiness, isCancelledInIq, storedIqLink } from "../beneficiaries/iqLinkDomain";
+import { iqCatalogForAlias } from "../beneficiaries/iqCatalogDomain";
 import { dispersionFailureReason } from "./dispersionFailureReason";
 import { syncDispersionIqIncident } from "./dispersionIqIncident";
 // H4_D85_A10_A50_A6_HTTP_DIRECT_DISPERSION
@@ -1936,6 +1937,12 @@ export async function runCreateClientDispersionIqCore(input: {
       throw error;
     }
   
+    // Owner 2026-12-01: an account IQ lists as cancelled is never sent to, not even for commissions.
+    if (isCancelledInIq(method, iqCatalogForAlias(access.profileAlias))) {
+      results.push({ legId: legDoc.id, despachoId, status: "SKIPPED", reason: "CUENTA_CANCELADA_EN_IQ", message: CANCELLED_IN_IQ_MESSAGE });
+      continue;
+    }
+
     // The beneficiary account must be reconciled in IQ (white) before money is sent to it.
     if (principal.fundingSource?.holderType !== "USER" && iqLinkReadiness(method, access.profileAlias, clean(
       destination.kind === "CLABE"

@@ -37,7 +37,9 @@ global.fetch = async (url, init = {}) => {
   assert.equal(methodAccountRef({ clabe: "123" }), null);
 
   assert.equal(resolveIqLink("x", []).status, "NOT_FOUND");
-  assert.equal(resolveIqLink("x", [row(1, 1, "x", "Cancelado")]).status, "NOT_FOUND");
+  assert.equal(resolveIqLink("x", [row(1, 1, "x", "Cancelado")]).status, "CANCELLED_IN_IQ");
+  assert.equal(resolveIqLink("x", [row(1, 1, "x", "Rechazado")]).status, "NOT_FOUND");
+  assert.equal(resolveIqLink("x", [row(1, 1, "x", "Cancelado"), row(2, 2, "x", "Pendiente")]).status, "NOT_CONCILIATED");
   assert.equal(resolveIqLink("x", [row(1, 1, "x", "Pendiente")]).status, "NOT_CONCILIATED");
   assert.deepEqual(resolveIqLink("Juan", [row(1, 1, "Otro")]), { status: "LINKED", iqBeneficiaryId: 1, iqAccountId: 1, iqBeneficiaryName: "Otro", nameDiffers: true });
   assert.equal(resolveIqLink("José", [row(1, 1, "JOSE"), row(2, 2, "Otro")]).iqBeneficiaryId, 1, "el nombre desempata");
@@ -93,7 +95,7 @@ global.fetch = async (url, init = {}) => {
   const link = async id => (await db.doc(`clientBeneficiaryMethods/${id}`).get()).data();
   assert.equal((await link("m-link")).iqLinksByCatalog[catalog].iqAccountId, 100);
   assert.equal((await link("m-link")).iqLinkStatus, "PENDING", "no toca el estado que usan las comisiones");
-  assert.equal((await link("m-cancel")).iqLinksByCatalog[catalog].status, "NOT_FOUND");
+  assert.equal((await link("m-cancel")).iqLinksByCatalog[catalog].status, "CANCELLED_IN_IQ");
   assert.equal((await link("m-pend")).iqLinksByCatalog[catalog].status, "NOT_CONCILIATED");
   assert.equal((await link("m-none")).iqLinksByCatalog[catalog].status, "NOT_FOUND");
   assert.deepEqual((await link("m-amb")).iqLinksByCatalog[catalog].candidates, [13, 14]);
@@ -116,7 +118,7 @@ global.fetch = async (url, init = {}) => {
   await state().set({ methodCursor: null }, { merge: true });
   await linkMethodsToCatalog({ rootId, catalog });
   const relinked = (await link("m-link")).iqLinksByCatalog[catalog];
-  assert.equal(relinked.status, "NOT_FOUND");
+  assert.equal(relinked.status, "CANCELLED_IN_IQ");
   assert.equal(relinked.iqAccountId, undefined, "no quedan ids de un estado anterior");
   assert.equal(relinked.iqBeneficiaryId, undefined);
 

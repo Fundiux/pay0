@@ -4,11 +4,18 @@ type MethodLike = { iqLinkStatus?: unknown; iqBeneficiaryId?: unknown; iqAccount
 
 const text = (value: unknown) => String(value ?? "").trim();
 
+// IQ lists the account only as cancelled: it is final, not pending, and never offered for a new dispersion (server rule: isCancelledInIq).
+export function isCancelledInIq(method: MethodLike | null | undefined): boolean {
+  const entries = method?.iqLinksByCatalog && typeof method.iqLinksByCatalog === "object" ? Object.values(method.iqLinksByCatalog as Record<string, any>) : [];
+  return entries.some(entry => text(entry?.status).toUpperCase() === "CANCELLED_IN_IQ") && !entries.some(entry => text(entry?.status).toUpperCase() === "LINKED");
+}
+
 export function isIqReconciled(method: MethodLike | null | undefined): boolean {
-  if (!method) return false;
+  if (!method || isCancelledInIq(method)) return false;
   const entries = method.iqLinksByCatalog && typeof method.iqLinksByCatalog === "object" ? Object.values(method.iqLinksByCatalog as Record<string, any>) : [];
   if (entries.some(entry => text(entry?.status).toUpperCase() === "LINKED" && entry?.nameDiffers !== true)) return true;
   return text(method.iqLinkStatus).toUpperCase() === "VERIFIED" && /^\d+$/.test(text(method.iqBeneficiaryId)) && /^\d+$/.test(text(method.iqAccountId));
 }
 
 export const IQ_PENDING_LABEL = "Pendiente de conciliar en IQ";
+export const IQ_CANCELLED_LABEL = "Cancelada en IQ";

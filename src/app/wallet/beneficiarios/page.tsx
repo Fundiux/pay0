@@ -6,7 +6,7 @@ import { readPay0MassiveRowsFromFile } from "@/lib/readPay0MassiveExcel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import IqBeneficiaryCreatePanel from "@/components/IqBeneficiaryCreatePanel";
-import { IQ_PENDING_LABEL, isIqReconciled } from "@/lib/iqMethodReadiness";
+import { IQ_CANCELLED_LABEL, IQ_PENDING_LABEL, isCancelledInIq, isIqReconciled } from "@/lib/iqMethodReadiness";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { listScopedClients } from "@/services/clients";
 import { BANK_OPTIONS, findBankByCode } from "@/constants/banks";
@@ -1859,15 +1859,15 @@ const [expandedBeneficiaries, setExpandedBeneficiaries] = useState<Record<string
                       {rows.map((row, methodIndex) => (
                         <tr
                           key={row.id}
-                          className={`${methodIndex % 2 === 0 ? "pay0-row-even" : "pay0-row-odd"}${row.active && !isMethodReplaced(row) && !isIqReconciled(row) ? " pay0-row-iq-pending" : ""}`}
-                          title={row.active && !isMethodReplaced(row) && !isIqReconciled(row) ? IQ_PENDING_LABEL : undefined}
+                          className={`${methodIndex % 2 === 0 ? "pay0-row-even" : "pay0-row-odd"}${row.active && !isMethodReplaced(row) && !isIqReconciled(row) && !isCancelledInIq(row) ? " pay0-row-iq-pending" : ""}`}
+                          title={row.active && !isMethodReplaced(row) && !isIqReconciled(row) ? (isCancelledInIq(row) ? IQ_CANCELLED_LABEL : IQ_PENDING_LABEL) : undefined}
                         >
                           <td className="pay0-td">{row.tipo || "-"}</td>
                           <td className="pay0-td">{row.bankName || "-"}</td>
                           <td className="pay0-td-date">{row.clabe || "-"}</td>
                           <td className="pay0-td-date">{row.cardNumber || "-"}</td>
                           <td className="pay0-td">
-                            {isMethodReplaced(row) ? "Reemplazado" : row.active ? (isIqReconciled(row) ? "Activo" : "PENDIENTE") : "Inactivo"}
+                            {isMethodReplaced(row) ? "Reemplazado" : row.active ? (isIqReconciled(row) ? "Activo" : isCancelledInIq(row) ? IQ_CANCELLED_LABEL : "PENDIENTE") : "Inactivo"}
                           </td>
                           <td className="pay0-td text-center">
                             <div className="inline-flex items-center justify-center gap-1">
