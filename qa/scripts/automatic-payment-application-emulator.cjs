@@ -109,6 +109,17 @@ const decide = (p = {}, rows = [invoice]) => domain.decideAutomaticPayment('paym
   check(decide({referencia:bothReference,montoTotal:232,montoDisponibleSolicitudes:232},[invoice,{...second,facturamaEnvironment:'SANDBOX'}]).reason,'NON_PRODUCTION_INVOICE','never redistribute a mixed production/sandbox payment');
   check(decide({referencia:bothReference,montoTotal:232,montoDisponibleSolicitudes:232},[invoice,{...second,facturaUuid:invoice.facturaUuid}]).reason,'DUPLICATE_INVOICE_IDENTITY','duplicate fiscal UUID');
   check(decide({},Array.from({length:101},(_,i)=>({...invoice,id:String(i)}))).reason,'CANDIDATE_LIMIT','bounded scan');
+  // Month boundary: an unreferenced pago may take the previous month's invoice created at most 5 days earlier.
+  const boundaryPago = {referencia:'MBAN01002612010067660047', paymentDateTimeLocal:'2026-12-01T18:53:00', montoTotal:116, montoDisponibleSolicitudes:116};
+  const nov = createdAt => ({...invoice, monto:116, createdAt});
+  check(decide(boundaryPago,[nov('2026-12-01T01:32:19.088Z')]).reason,'EXACT_AMOUNT_SAME_MONTH','invoice of 30-nov 19:32 Mexico applies to a 1-dec payment');
+  check(decide(boundaryPago,[nov('2026-11-27T01:00:00.000Z')]).status,'READY','exactly inside 5 days still applies');
+  check(decide(boundaryPago,[nov('2026-11-25T12:00:00.000Z')]).status,'REQUIRES_REVIEW','older than 5 days stays in review');
+  check(decide(boundaryPago,[nov('2026-10-30T12:00:00.000Z')]).status,'REQUIRES_REVIEW','two months back stays in review');
+  check(decide(boundaryPago,[nov('2026-12-01T01:32:19.088Z'),{...nov('2026-12-01T20:00:00.000Z'),id:'other',facturaUuid:'22222222-2222-4222-8222-222222222222'}]).reason,'AMOUNT_MATCHES_MULTIPLE_INVOICES','a second exact match in the period needs review');
+  check(decide({...boundaryPago,paymentDateTimeLocal:'2026-12-09T10:00:00'},[nov('2026-12-01T01:32:19.088Z')]).status,'REQUIRES_REVIEW','payment 9 days after the invoice stays in review');
+  check(decide({...boundaryPago,referencia:'FAC. 99999'},[nov('2026-12-01T01:32:19.088Z')]).status,'READY','a reference that matches nothing still falls back to the amount rule');
+  check(decide({...boundaryPago,paymentDateTimeLocal:'2027-01-02T10:00:00'},[nov('2026-12-30T20:00:00.000Z')]).status,'READY','December invoice for a January payment across the year');
   const iqPago = {...payment, iqPaymentApplicationAutomationEligible:true, iqDepositId:'123456', iqPaymentApplicationStatus:'PAY0_APPLIED_PENDING_IQ_PLAN', iqPaymentApplicationExecutionStatus:'NOT_EXECUTED'};
   check(iq.isPaymentApplicationAutomationCandidate(iqPago,rootId),true,'IQ clean plan');
   for(const status of ['SUCCEEDED','IN_PROGRESS','FAILED_SAFE','UNKNOWN_REVIEW_REQUIRED','REJECTED_REVIEW_REQUIRED']) check(iq.isPaymentApplicationAutomationCandidate({...iqPago,iqPaymentApplicationExecutionStatus:status},rootId),false,`IQ ${status} cannot repeat`);

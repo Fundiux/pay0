@@ -34,6 +34,27 @@ function paymentMonth(pago: Row): string {
   return /^\d{4}-\d{2}-\d{2}/.test(local) ? local.slice(0, 7) : mexicoMonth(pago.createdAt);
 }
 
+// Mexico City wall-clock time of an instant, as a UTC timestamp so two of them can be subtracted.
+const MEXICO_PARTS = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function mexicoWallClock(value: unknown): number {
+  const raw = value as any;
+  const date = typeof raw?.toDate === "function" ? raw.toDate() : typeof raw?.seconds === "number" ? new Date(raw.seconds * 1000)
+    : raw instanceof Date ? raw : typeof raw === "string" ? new Date(raw) : null;
+  if (!date || !Number.isFinite(date.getTime())) return NaN;
+  const part = (type: string) => Number(MEXICO_PARTS.formatToParts(date).find(item => item.type === type)?.value);
+  return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"));
+}
+function paymentWallClock(pago: Row): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(clean(pago.paymentDateTimeLocal));
+  return match ? Date.UTC(+match[1], +match[2] - 1, +match[3], +(match[4] || 0), +(match[5] || 0), +(match[6] || 0)) : mexicoWallClock(pago.createdAt);
+}
+function previousMonth(month: string): string {
+  const [year, number] = month.split("-").map(Number);
+  return number === 1 ? `${year - 1}-12` : `${year}-${String(number - 1).padStart(2, "0")}`;
+}
+/** An invoice from the month before the payment counts as "same period" when it was created at most this many days before it. */
+export const MONTH_BOUNDARY_DAYS = 5;
+
 export function automaticPaymentSourceDigest(pago: Row): string {
   return hash([pago.rootId, pago.clienteId, pago.companyId, pago.createdBy,
     pago.automaticApplicationEligible, pago.automaticApplicationRevision, pago.status,
@@ -163,7 +184,15 @@ type DecisionResult = (status: AutomaticPaymentDecision["status"], reason: strin
 function decideByExactAmount(pagoId: string, pago: Row, sameOwner: Row[], currency: string, noMatchReason: string, result: DecisionResult): AutomaticPaymentDecision {
   const month = paymentMonth(pago), available = cents(getPagoCoverageState(pago).available);
   if (!month) return result("REQUIRES_REVIEW", noMatchReason);
-  const matches = sameOwner.filter(row => mexicoMonth(row.createdAt) === month && invoiceCurrency(row) === currency &&
+  const boundaryStart = paymentWallClock(pago) - MONTH_BOUNDARY_DAYS * 86_400_000, paidAt = paymentWallClock(pago), before = previousMonth(month);
+  // Same month, or the previous month when the invoice was created within MONTH_BOUNDARY_DAYS before the payment.
+  const inPeriod = (row: Row) => {
+    const invoiceMonth = mexicoMonth(row.createdAt);
+    if (invoiceMonth === month) return true;
+    const created = mexicoWallClock(row.createdAt);
+    return invoiceMonth === before && Number.isFinite(created) && Number.isFinite(paidAt) && created >= boundaryStart && created <= paidAt;
+  };
+  const matches = sameOwner.filter(row => inPeriod(row) && invoiceCurrency(row) === currency &&
     Math.abs(cents(getSolicitudCoverageState(row).pending) - available) <= AMOUNT_TOLERANCE_CENTS &&
     !["RECHAZADA", "CANCELADA", "ELIMINADA", "COMPLETADA"].includes(normalizeSolicitudBackendStatus(row.status)));
   if (!matches.length) return result("REQUIRES_REVIEW", noMatchReason);
