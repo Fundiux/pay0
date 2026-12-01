@@ -19,6 +19,7 @@ import {
 } from "@/lib/ordenCompraParser";
 import { parseFacturaXmlFile, type ParsedFacturaXml } from "@/lib/facturaXmlParser";
 import { findFacturaSubtotalOperation } from "@/lib/solicitudes/operationOptions";
+import { clientFolioDataErrors } from "@/lib/solicitudes/clientFolioData";
 
 type PreviewStatus = "PENDIENTE" | "LISTA" | "ERROR" | "CREADA";
 type SourceDocumentType = "ORDEN_COMPRA" | "FACTURA_XML";
@@ -107,12 +108,13 @@ export default function OrdenCompraMasivaModal(props: {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
-  const clientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null; rfc?: string }>>(
+  const clientOptions = useMemo<Array<UiSelectOption & { iqLinked?: boolean; clientNumber?: number | null; rfc?: string; createdBy?: string }>>(
     () =>
       // A merged or inactive client never receives new solicitudes: the match goes to the canonical client.
       clients.filter((client) => !String(client?.mergedInto || "").trim() && client?.active !== false).map((client) => ({
         value: String(client.id || ""),
         rfc: client.rfc,
+        createdBy: String(client.createdBy || ""),
         iqLinked: String(client?.iqLink?.status || "").toUpperCase() === "LINKED" || Boolean(String(client?.iqClientId || "").trim()),
         clientNumber: Number(client?.clientNumber || client?.numeroCliente || 0) || null,
         label: String(
@@ -270,6 +272,7 @@ export default function OrdenCompraMasivaModal(props: {
                 new Set(
                   [
                     clientOption ? "" : `Cliente no encontrado: ${parsed.clienteNombre || "-"}`,
+                    ...clientFolioDataErrors(clientOption),
                     companyOption ? "" : `Empresa no encontrada: ${parsed.proveedorNombre || "-"}`,
                     operationOption ? "" : "Tipo de operacion Factura subtotal no encontrado.",
                     parsed.tipoComprobante === "I" ? "" : "XML no es factura de ingreso.",
@@ -385,6 +388,7 @@ export default function OrdenCompraMasivaModal(props: {
 
             const errors = [
               clientOption ? "" : `Cliente no encontrado: ${parsed.clienteNombre || "-"}`,
+              ...clientFolioDataErrors(clientOption),
               companyOption ? "" : `Empresa no encontrada: ${parsed.proveedorNombre || "-"}`,
               operationOption ? "" : "Tipo de operacion Factura subtotal no encontrado.",
               parsed.montoSolicitud > 0 ? "" : "Total OC no detectado.",
