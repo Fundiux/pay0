@@ -3,9 +3,12 @@ import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/
 
 import { assertAuthorized, getUserRole } from "../../utils/authGuard";
 import { getMyUser, requireAuth } from "../sharedCallables/helpers";
+import { logActivity } from "../../utils/logActivity";
 import { isIqDailySyncImport } from "../iq/historicalImportGuard";
 import { groupLabel } from "./reviewDisplay";
-import { BACKFILL_DEFAULT_END_DATE, BACKFILL_DEFAULT_START_MONTH, configRef } from "./backfill";
+import { BACKFILL_DEFAULT_END_DATE, BACKFILL_DEFAULT_START_MONTH, configRef, monthWindow } from "./backfill";
+import { backfillGroupCursors, backfillUserName, disabledBackfillGroups } from "./backfillUsers";
+import { IQ_DAILY_SYNC_GROUPS } from "./service";
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -26,6 +29,7 @@ export const getIqBackfillStatus = onCall(OPTIONS, async (request) => {
   const { rootId } = await superadminRoot(request);
   const [cfg, months] = await Promise.all([configRef(rootId).get(), db.collection("iqBackfillMonths").where("rootId", "==", rootId).limit(60).get()]);
   const c = cfg.data() || {};
+  const cursors = backfillGroupCursors(c, IQ_DAILY_SYNC_GROUPS, BACKFILL_DEFAULT_START_MONTH), disabled = disabledBackfillGroups(c), end = text(c.endDate) || BACKFILL_DEFAULT_END_DATE;
   return {
     ok: true,
     enabled: c.enabled === true,
@@ -33,16 +37,29 @@ export const getIqBackfillStatus = onCall(OPTIONS, async (request) => {
     startMonth: text(c.startMonth) || BACKFILL_DEFAULT_START_MONTH,
     endDate: text(c.endDate) || BACKFILL_DEFAULT_END_DATE,
     cursorMonth: text(c.cursorMonth) || null,
+    users: IQ_DAILY_SYNC_GROUPS.map((key) => ({ key, name: backfillUserName(key), enabled: !disabled.includes(key), cursorMonth: cursors[key], done: !monthWindow(cursors[key], end) })),
     months: months.docs.map((doc) => { const d = doc.data(); return { month: text(d.month), status: text(d.status), openReviews: typeof d.openReviews === "number" ? d.openReviews : null, runs: Number(d.runs) || 0, lastRunAtMs: d.lastRunAt?.toMillis?.() ?? null, created: d.lastRunCreated || {} }; })
       .sort((a, b) => a.month.localeCompare(b.month)),
   };
 });
 
-/** Turns the backfill on or off. Off keeps everything already imported. */
+/** Turns the backfill on or off, for everyone or for one user. Off keeps everything already imported. */
 export const setIqBackfillEnabled = onCall(OPTIONS, async (request) => {
   const { uid, rootId } = await superadminRoot(request);
-  const enabled = request.data?.enabled === true;
-  await configRef(rootId).set({ rootId, enabled, ...(enabled ? { status: "RUNNING" } : { status: "PAUSED" }), startMonth: BACKFILL_DEFAULT_START_MONTH, endDate: BACKFILL_DEFAULT_END_DATE, updatedBy: uid, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+  const enabled = request.data?.enabled === true, userKey = text(request.data?.userKey);
+  const audit = { updatedBy: uid, updatedAt: admin.firestore.FieldValue.serverTimestamp() };
+  if (userKey) {
+    if (!IQ_DAILY_SYNC_GROUPS.some((key) => key === userKey)) throw new HttpsError("invalid-argument", "Usuario del respaldo no reconocido.");
+    const name = backfillUserName(userKey);
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(configRef(rootId)), c = snap.data() || {};
+      const disabled = disabledBackfillGroups(c).filter((key) => key !== userKey);
+      tx.set(configRef(rootId), { rootId, disabledGroups: enabled ? disabled : [...disabled, userKey], groupCursors: backfillGroupCursors(c, IQ_DAILY_SYNC_GROUPS, BACKFILL_DEFAULT_START_MONTH), ...audit }, { merge: true });
+    });
+    await logActivity({ event: "IQ_BACKFILL_USER_SWITCH", rootId, adminId: rootId, actorUid: uid, actorRole: "superadmin", referenceId: rootId, referenceType: "iqBackfill", description: `Respaldo histórico de IQ ${enabled ? "activado" : "desactivado"} para ${name}.` });
+    return { ok: true, enabled };
+  }
+  await configRef(rootId).set({ rootId, enabled, ...(enabled ? { status: "RUNNING" } : { status: "PAUSED" }), startMonth: BACKFILL_DEFAULT_START_MONTH, endDate: BACKFILL_DEFAULT_END_DATE, ...audit }, { merge: true });
   return { ok: true, enabled };
 });
 

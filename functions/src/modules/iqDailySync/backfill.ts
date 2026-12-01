@@ -2,7 +2,8 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { defineSecret } from "firebase-functions/params";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
-import { dailySyncRoots, runIqDailySyncForRoot, type DailySyncBudget } from "./service";
+import { backfillGroupCursors, disabledBackfillGroups, nextBackfillStep } from "./backfillUsers";
+import { IQ_DAILY_SYNC_GROUPS, dailySyncRoots, runIqDailySyncForRoot, type DailySyncBudget } from "./service";
 
 /**
  * Historical backfill of IQ operations (owner decision 2026-11-24): BETELL (IQ group RR) and EBASOR (ELIUT) from 2025-01 up to
@@ -58,7 +59,7 @@ async function openReviewsInWindow(rootId: string, window: { start: string; end:
   return count;
 }
 
-export type BackfillInvocation = { rootId: string; status: "DISABLED" | "DONE" | "BUSY" | "PROGRESS" | "PAUSED"; monthsClosed: number; cursorMonth: string | null };
+export type BackfillInvocation = { rootId: string; status: "DISABLED" | "DONE" | "BUSY" | "PROGRESS" | "PAUSED" | "WAITING_USERS"; monthsClosed: number; cursorMonth: string | null };
 
 export async function runIqBackfillForRoot(input: { rootId: string; secret: string; now?: Date }): Promise<BackfillInvocation> {
   const rootId = text(input.rootId), started = Date.now();
@@ -67,16 +68,27 @@ export async function runIqBackfillForRoot(input: { rootId: string; secret: stri
   const endDate = /^\d{4}-\d{2}-\d{2}$/.test(text(cfg.endDate)) ? text(cfg.endDate) : BACKFILL_DEFAULT_END_DATE;
   let cursor = text(cfg.cursorMonth) || text(cfg.startMonth) || BACKFILL_DEFAULT_START_MONTH, monthsClosed = 0;
   for (let i = 0; i < BACKFILL_MAX_MONTHS_PER_INVOCATION; i++) {
-    const window = monthWindow(cursor, endDate);
-    if (!window) {
-      await configRef(rootId).set({ status: "DONE", cursorMonth: cursor, finishedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    // Read again before every month: a user switched off while this run works is left out from the next month on.
+    const current = i === 0 ? cfg : (await configRef(rootId).get()).data() || {};
+    if (current.enabled !== true) return { rootId, status: "DISABLED", monthsClosed, cursorMonth: cursor };
+    const cursors = backfillGroupCursors(current, IQ_DAILY_SYNC_GROUPS, BACKFILL_DEFAULT_START_MONTH);
+    const step = nextBackfillStep({ cursors, disabled: disabledBackfillGroups(current), hasMonth: (month) => !!monthWindow(month, endDate) });
+    if (step.kind === "DONE") {
+      await configRef(rootId).set({ status: "DONE", groupCursors: cursors, finishedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       return { rootId, status: "DONE", monthsClosed, cursorMonth: cursor };
     }
+    if (step.kind === "WAITING_USERS") {
+      await configRef(rootId).set({ status: "WAITING_USERS", groupCursors: cursors, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+      return { rootId, status: "WAITING_USERS", monthsClosed, cursorMonth: cursor };
+    }
+    cursor = step.month;
+    const window = monthWindow(cursor, endDate)!;
     // A month may use the whole run budget: never start one that could outlive the function timeout (it would die holding the lease).
     if (i > 0 && Date.now() - started + BACKFILL_BUDGET.maxDurationMs! + BACKFILL_SAFETY_MARGIN_MS > BACKFILL_FUNCTION_TIMEOUT_MS) break;
-    await configRef(rootId).set({ status: "RUNNING", cursorMonth: cursor, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    // Every user's month is saved before the run, so one that is off keeps its place while the others advance.
+    await configRef(rootId).set({ status: "RUNNING", cursorMonth: cursor, groupCursors: cursors, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     const result = await runIqDailySyncForRoot({
-      rootId, secret: input.secret, now: input.now, runKey: `bf-${cursor}-${new Date().toISOString()}`, budget: BACKFILL_BUDGET,
+      rootId, secret: input.secret, now: input.now, runKey: `bf-${cursor}-${new Date().toISOString()}`, budget: BACKFILL_BUDGET, groups: step.groupIds,
       backfill: { window, stateDocId: `${rootId}__backfill`, process: BACKFILL_PROCESS },
     });
     if (result.status === "BUSY") return { rootId, status: "BUSY", monthsClosed, cursorMonth: cursor };
@@ -94,8 +106,9 @@ export async function runIqBackfillForRoot(input: { rootId: string; secret: stri
     }
     if (!quiet) return { rootId, status: "PROGRESS", monthsClosed, cursorMonth: cursor };
     monthsClosed++;
-    cursor = nextMonth(cursor);
-    await configRef(rootId).set({ cursorMonth: cursor, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    const advanced = nextMonth(cursor);
+    await configRef(rootId).set({ cursorMonth: advanced, groupCursors: Object.fromEntries(step.groupIds.map((id) => [id, advanced])), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    cursor = advanced;
   }
   return { rootId, status: "PROGRESS", monthsClosed, cursorMonth: cursor };
 }

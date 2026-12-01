@@ -328,6 +328,27 @@ async function main() {
   assert.equal((await imported("pagoAplicaciones")).filter((row) => ["9404", "9405"].includes(row.originalIqEntityId)).length, 0); checks++;
   assert.deepEqual((await reviews()).filter((row) => row.entityType === "APPLICATION" && ["9404", "9405"].includes(row.iqEntityId)).map((row) => row.code), ["P4_APPLICATION_ATOMICITY_BLOCKED", "P4_APPLICATION_ATOMICITY_BLOCKED"]); checks++;
 
+  // Historical backfill per user: a user switched off imports nothing and keeps its month; switched on, it resumes there.
+  const { runIqBackfillForRoot } = require(lib("iqDailySync/backfill.js"));
+  const backfillConfig = db.doc(`iqBackfillConfig/${ROOT_UID}`);
+  const backfillRun = async () => { await sleep(1100); return runIqBackfillForRoot({ rootId: ROOT_UID, secret: "demo-secret-never-used", now: mexico("2026-12-10T21:00:00") }); }; // the safety runtime spaces admissions
+  const cursorsNow = async () => (await backfillConfig.get()).get("groupCursors");
+  const count7501 = async () => (await imported("solicitudes")).filter((row) => row.originalIqEntityId === "7501").length;
+  IQ.ELIUT["/invoices"].push(invoice("7501", 321, "2025-03-10T10:00:00"));
+  await backfillConfig.set({ rootId: ROOT_UID, enabled: true, startMonth: "2025-03", cursorMonth: "2025-03", endDate: "2025-03-31", disabledGroups: ["iq-group-pay0", "iq-group-rr"] });
+  const readsOff = iqMetrics.reads, allOff = await backfillRun();
+  assert.equal(allOff.status, "WAITING_USERS"); assert.equal(iqMetrics.reads, readsOff, "nothing is read from IQ"); assert.equal(await count7501(), 0); checks += 3;
+  await backfillConfig.update({ disabledGroups: ["iq-group-pay0"] });
+  for (let i = 0; i < 3; i++) await backfillRun();
+  assert.equal(await count7501(), 0, "a switched-off user imports nothing"); checks++;
+  assert.equal((await cursorsNow())["iq-group-pay0"], "2025-03", "its month is kept while the other advances"); assert.equal((await cursorsNow())["iq-group-rr"], "2025-04"); checks += 2;
+  await backfillConfig.update({ disabledGroups: [] });
+  for (let i = 0; i < 3; i++) await backfillRun();
+  assert.equal(await count7501(), 1, "switched on, it resumes from its month"); assert.equal((await cursorsNow())["iq-group-pay0"], "2025-04"); checks += 2;
+  await backfillConfig.update({ cursorMonth: "2025-03", "groupCursors.iq-group-pay0": "2025-03" });
+  await backfillRun();
+  assert.equal(await count7501(), 1, "running the month again duplicates nothing"); checks++;
+
   console.log(JSON.stringify({ mode: "IQ_DAILY_SYNC_EMULATOR", checks, runs, iqReads: iqMetrics.reads, iqWrites: iqMetrics.writes }));
 }
 

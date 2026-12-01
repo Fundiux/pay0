@@ -6,7 +6,7 @@ import NoAccess from "@/components/NoAccess";
 import WalletNavigation from "@/components/WalletNavigation";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { useModuleAccess } from "@/lib/useModuleAccess";
-import { getIqBackfillMissingDocuments, getIqBackfillStatus, setIqBackfillEnabled, type IqBackfillMissingDocument, type IqBackfillStatus } from "@/services/iqBackfill";
+import { getIqBackfillMissingDocuments, getIqBackfillStatus, setIqBackfillEnabled, setIqBackfillUserEnabled, type IqBackfillUser, type IqBackfillMissingDocument, type IqBackfillStatus } from "@/services/iqBackfill";
 
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 const monthLabel = (month: string) => { const [y, m] = month.split("-").map(Number); return `${MONTHS[(m || 1) - 1]} ${y}`; };
@@ -45,6 +45,14 @@ export default function RespaldoHistoricoPage() {
     setBusy(true);
     try { await setIqBackfillEnabled(next); await load(); } catch { setError("No se pudo cambiar el estado del respaldo."); } finally { setBusy(false); }
   }
+  async function toggleUser(user: IqBackfillUser) {
+    const ok = window.confirm(user.enabled
+      ? `Se desactiva el respaldo histórico de ${user.name}: no se trae nada más de su histórico. Lo ya traído se conserva. ¿Desactivar?`
+      : `Se activa el respaldo histórico de ${user.name}: sigue desde ${monthLabel(user.cursorMonth)}, sin repetir lo que ya entró. ¿Activar?`);
+    if (!ok) return;
+    setBusy(true);
+    try { await setIqBackfillUserEnabled(user.key, !user.enabled); await load(); } catch { setError(`No se pudo cambiar el respaldo de ${user.name}.`); } finally { setBusy(false); }
+  }
   async function loadMissing() {
     setBusy(true);
     try { const r = await getIqBackfillMissingDocuments(); setMissing({ total: r.total, truncated: r.truncated, rows: r.rows }); } catch { setError("No se pudo armar el reporte de archivos faltantes."); } finally { setBusy(false); }
@@ -75,10 +83,30 @@ export default function RespaldoHistoricoPage() {
       </p>
       {data && (
         <div className="mb-4 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Estado</p><p className="text-sm font-semibold text-white">{data.enabled ? (data.status === "DONE" ? "Terminado" : "Trabajando") : "En pausa"}</p></div>
+          <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Estado</p><p className="text-sm font-semibold text-white">{data.enabled ? (data.status === "DONE" ? "Terminado" : data.status === "WAITING_USERS" ? "Esperando: usuarios desactivados" : "Trabajando") : "En pausa"}</p></div>
           <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Mes en curso</p><p className="text-sm font-semibold text-white">{data.cursorMonth ? monthLabel(data.cursorMonth) : "—"}</p></div>
           <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Meses cerrados</p><p className="text-sm font-semibold text-white">{closed} de 23</p></div>
         </div>
+      )}
+      {!!data?.users?.length && (
+        <section className="mb-4">
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-widest text-white">Histórico por usuario</h2>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {data.users.map((user) => (
+              <div key={user.key} className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/5 p-3">
+                <div>
+                  <p className="text-sm font-semibold text-white">{user.name}</p>
+                  <p className="text-xs text-slate-400">{user.done ? "Histórico terminado" : `${user.enabled ? "Va en" : "Detenido en"} ${monthLabel(user.cursorMonth)}`}</p>
+                </div>
+                <button type="button" role="switch" aria-checked={user.enabled} aria-label={`Respaldo histórico de ${user.name}`} onClick={() => toggleUser(user)} disabled={busy}
+                  className={`rounded-full border px-3 py-1 text-xs font-semibold disabled:opacity-50 ${user.enabled ? "border-emerald-400/40 bg-emerald-500/10 text-emerald-200" : "border-white/15 text-slate-400"}`}>
+                  {user.enabled ? "Activado" : "Desactivado"}
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-slate-500">Solo afecta al histórico. La sincronización diaria sigue trayendo las operaciones recientes de todos. Si hay una corrida en marcha, el cambio aplica al terminar el mes que está trabajando.</p>
+        </section>
       )}
       <div className="overflow-x-auto rounded-xl border border-white/10">
         <table className="w-full text-left text-xs text-slate-200">
