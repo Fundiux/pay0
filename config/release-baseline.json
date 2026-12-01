@@ -900,6 +900,10 @@
     {
       "commit": "2b69dcc0",
       "capability": "Solicitudes traidas de IQ no generan aviso al grupo interno"
+    },
+    {
+      "commit": "df6f0afc",
+      "capability": "El regimen de la OC solo sale de su celda y del catalogo SAT; OC no MXN no se timbra"
     }
   ],
   "requiredText": [
