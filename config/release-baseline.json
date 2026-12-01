@@ -904,6 +904,10 @@
     {
       "commit": "df6f0afc",
       "capability": "El regimen de la OC solo sale de su celda y del catalogo SAT; OC no MXN no se timbra"
+    },
+    {
+      "commit": "eb022bb2",
+      "capability": "El respaldo historico de IQ se enciende y apaga por usuario"
     }
   ],
   "requiredText": [
