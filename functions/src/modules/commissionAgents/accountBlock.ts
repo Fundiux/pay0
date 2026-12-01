@@ -20,15 +20,14 @@ export const accountKeyOf = (number: string) => createHash("sha256").update(numb
 export const accountBlockId = (rootId: string, accountKey: string) => `${rootId}__${accountKey}`;
 
 /**
- * True when the receipt must not reach the client: the dispersion's account (its own or its payment method's) belongs to a
- * commission agent, or it is a transfer or card payment whose account cannot be read.
+ * True only when the dispersion's account (its own or its payment method's) is a registered commission agent's. A receipt
+ * whose account cannot be read follows its normal course (owner decision 2026-12-01).
  */
 export async function isCommissionAccountDispersion(db: Firestore, read: (ref: any) => Promise<any>,
   dispersion: Record<string, any>, method: Record<string, any> | null | undefined): Promise<boolean> {
   const rootId = clean(dispersion.rootId);
   const numbers = [...new Set([accountNumberOf(dispersion), accountNumberOf(method)].filter(Boolean))];
-  if (!numbers.length) return ["CLABE", "TARJETA"].includes(clean(dispersion.destinationKind || method?.destinationKind).toUpperCase());
-  if (!rootId || rootId.includes("/")) return true;
+  if (!rootId || rootId.includes("/")) return false;
   for (const number of numbers) {
     if ((await read(db.doc(`${ACCOUNT_BLOCKS}/${accountBlockId(rootId, accountKeyOf(number))}`))).exists) return true;
   }

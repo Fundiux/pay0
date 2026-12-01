@@ -65,7 +65,7 @@ const clabe = '012345678901234567';
   assert.ok(!JSON.stringify(stored.map(doc => doc.data())).includes(clabe), 'the number is stored encrypted');
   assert.equal(await reason(byMethod), 'COMMISSION_ACCOUNT_RECEIPT');
   assert.equal(await reason(byNumber), 'COMMISSION_ACCOUNT_RECEIPT');
-  assert.equal(await reason(unreadable), 'COMMISSION_ACCOUNT_RECEIPT');
+  assert.equal(await reason(unreadable), null, 'without a readable number the receipt follows its normal course');
   assert.equal(await reason(other), null);
   assert.equal(await reason(cash), null, 'cash is always the client\'s');
   // Removing the agent from the client keeps the protection.
