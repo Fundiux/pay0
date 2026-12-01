@@ -416,6 +416,7 @@ export async function runIqDailySyncForRoot(input: { rootId: string; secret: str
         if (!P4_PLAN_GROUPS[groupId]) continue;
         try { groups.push(await syncGroup(ctx, groupId, window, tracker, input.secret)); }
         catch (error) {
+          console.error("IQ_DAILY_SYNC_GROUP_FAILED", JSON.stringify({ groupId, code: text((error as { code?: unknown })?.code).slice(0, 60), message: (error instanceof Error ? error.message : String(error)).slice(0, 300) }));
           groups.push({ groupId, status: "FAILED", stopReason: error instanceof SafetyStop ? error.reason : text((error as { code?: unknown })?.code) || "GROUP_FAILED", layers: 0, created: {}, noop: 0, failed: 0, reviewsOpen: 0, reviewsNew: 0, reviewsResolved: 0, dispersionsObserved: 0, dispersionsMissing: 0 });
           if (error instanceof SafetyStop) break;
           const provider = providerError(error);
