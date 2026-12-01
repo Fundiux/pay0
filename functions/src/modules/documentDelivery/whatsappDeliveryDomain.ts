@@ -298,9 +298,14 @@ export const isBacklogRecoveredDispersion = isBacklogRecoveredRecord;
 // Users whose dispersion receipts are never sent by WhatsApp (owner decision 2026-11-30): BETELL. EBASOR's keep being sent.
 export const RECEIPT_BLOCKED_OWNER_IDS: ReadonlySet<string> = new Set(["lcOz4nO5DTbksM3Lbz3hJcCpCdu1"]);
 
-/** True when the receipt must stay inside: the dispersion or its client belongs to a blocked user, or the dispersion cannot be read. */
-export function isDispersionReceiptBlocked(dispersion: Record<string, unknown> | null | undefined, client: Record<string, unknown> | null | undefined): boolean {
+/**
+ * True when the receipt must stay inside: it pays a user's own account (owner decision 2026-12-01), the dispersion or its
+ * client belongs to a blocked user, or the dispersion cannot be read.
+ */
+export function isDispersionReceiptBlocked(dispersion: Record<string, unknown> | null | undefined, client: Record<string, unknown> | null | undefined,
+  method?: Record<string, unknown> | null): boolean {
   if (!dispersion) return true;
+  if (method?.internalAccount === true || clean(method?.sourceType, 40) === "PERSONAL_COMMISSION") return true;
   return [dispersion.adminId, dispersion.ownerUid, client?.adminId, client?.createdBy, client?.managedByUserId, client?.ownerId]
     .some((id) => RECEIPT_BLOCKED_OWNER_IDS.has(clean(id, 200)));
 }

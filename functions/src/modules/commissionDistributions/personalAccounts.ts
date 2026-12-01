@@ -26,7 +26,7 @@ export function normalizePersonalCommissionAccount(input: Omit<PersonalCommissio
   if (input.instrumentType === "CARD" && !bankCode) throw new Error("La tarjeta requiere clave bancaria de tres dígitos para vincularse en IQ.");
   if (input.instrumentType === "CLABE" && bankCode && bankCode !== instrumentNumber.slice(0, 3)) throw new Error("La clave bancaria no coincide con la CLABE.");
   if (input.instrumentType === "CLABE" && !/^\d{18}$/.test(instrumentNumber)) throw new Error("La CLABE debe contener 18 dígitos.");
-  if (input.instrumentType === "CARD" && !/^\d{16,19}$/.test(instrumentNumber)) throw new Error("La tarjeta debe contener de 16 a 19 dígitos.");
+  if (input.instrumentType === "CARD" && !(bankCode === "103" ? /^\d{15}$/ : /^\d{16,19}$/).test(instrumentNumber)) throw new Error("La tarjeta debe contener de 16 a 19 dígitos.");
   if (input.instrumentType !== "CLABE" && input.instrumentType !== "CARD") throw new Error("Tipo de instrumento inválido.");
   return { ownerUid, rootId, bankName, bankCode: input.instrumentType === "CLABE" ? instrumentNumber.slice(0, 3) : bankCode, beneficiaryName, instrumentType: input.instrumentType, instrumentNumber, active: true as const, iqLinkStatus: "PENDING" as const };
 }

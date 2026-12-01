@@ -428,6 +428,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   submitDispersionCashSignature: { module: "./modules/dispersionCashReceipt/callables", export: "submitDispersionCashSignature" },
   submitSolicitudSignature: { module: "./modules/signatureLinks/callables", export: "submitSolicitudSignature" },
   supersedeAgent007LearningExperience: { module: "./modules/agent007/callables", export: "supersedeAgent007LearningExperience" },
+  syncInternalBeneficiariesOnClient: { module: "./modules/commissionDistributions/internalBeneficiaries", export: "syncInternalBeneficiariesOnClient" },
   syncIqBeneficiaryCatalog: { module: "./modules/beneficiaries/iqCatalogSync", export: "syncIqBeneficiaryCatalog" },
   syncIqClientCallable: { module: "./modules/clients/iqLinkCallable", export: "syncIqClientCallable" },
   syncIqSolicitudInvoice: { module: "./modules/iq/solicitudInvoiceImportCallables", export: "syncIqSolicitudInvoice" },

@@ -136,7 +136,9 @@ async function buildPackage(sourceType: DeliverySourceType, upload: UploadRow): 
     if (isBacklogRecoveredDispersion(dispersion)) return null;
     const ownerClientId = cleanText(dispersion.clientId ?? dispersion.clienteId);
     const ownerClient = ownerClientId ? (await db.doc(`clients/${ownerClientId}`).get()).data() : undefined;
-    if (isDispersionReceiptBlocked(dispersion, ownerClient)) return null;
+    const methodId = cleanText(dispersion.methodId);
+    const method = methodId && !methodId.includes("/") ? (await db.doc(`clientBeneficiaryMethods/${methodId}`).get()).data() : undefined;
+    if (isDispersionReceiptBlocked(dispersion, ownerClient, method)) return null;
     return { sourceId: dispersionId, clienteId: cleanText(dispersion.clientId ?? dispersion.clienteId ?? upload.clienteId ?? upload.clientId),
       clienteNombre: cleanText(dispersion.clienteNombre ?? dispersion.clientName) || null, rows: [upload],
       counterpartyName: cleanText(dispersion.beneficiaryNombre ?? dispersion.beneficiarioNombre) || null,

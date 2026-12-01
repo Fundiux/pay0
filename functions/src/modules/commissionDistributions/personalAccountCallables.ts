@@ -5,10 +5,12 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { commissionAccountActor } from "./userDestinations";
 import { authorizeCommissionAccountRead } from "./accountReadAuthorization";
 import { normalizePersonalCommissionAccount } from "./personalAccounts";
+import { internalMethodTipo } from "./internalBeneficiaryDomain";
 import { evaluateIqLink, isPostedCommissionPayment } from "./domain";
 import { hasExactPersonalCommissionIqLink } from "./postedClientAllocationPreview";
 import { decryptCommissionInstrument, encryptCommissionInstrument, fingerprintCommissionInstrument } from "./instrumentEncryption";
 import { defineSecret } from "firebase-functions/params";
+import { disableInternalAccount, enableAccountInAllClients } from "./internalBeneficiaries";
 const ACCOUNT_KEY = defineSecret("COMMISSION_ACCOUNT_ENCRYPTION_KEY");
 
 if (!admin.apps.length) admin.initializeApp();
@@ -95,7 +97,7 @@ export const listPersonalCommissionAccounts = onCall({ cors: true }, async reque
 });
 
 /** Self-service account registration. New accounts remain PENDING until IQ verification. */
-export const createPersonalCommissionAccount = onCall({ cors: true, secrets: [ACCOUNT_KEY] }, async request => {
+export const createPersonalCommissionAccount = onCall({ cors: true, secrets: [ACCOUNT_KEY], timeoutSeconds: 300 }, async request => {
   const actor = await commissionAccountActor(request);
   const ownerSnap = await db.doc(`users/${actor.uid}`).get();
   const owner = ownerSnap.data() || {};
@@ -118,6 +120,7 @@ export const createPersonalCommissionAccount = onCall({ cors: true, secrets: [AC
   } catch (error: any) {
     throw new HttpsError("invalid-argument", String(error?.message || "Cuenta inválida."));
   }
+  const methodTipo = internalMethodTipo({ methodTipo: request.data?.methodTipo, instrumentType: account.instrumentType });
   const keyBase64 = ACCOUNT_KEY.value();
   if (!keyBase64) throw new HttpsError("failed-precondition", "Cifrado de cuentas no configurado.");
   const collection = db.collection("personalCommissionAccounts");
@@ -130,15 +133,21 @@ export const createPersonalCommissionAccount = onCall({ cors: true, secrets: [AC
     // Read the deterministic document as well as the owner query so a concurrent
     // registration cannot silently reuse the same account identifier.
     const exact = await tx.get(accountRef);
-    if (exact.exists) throw new HttpsError("already-exists", "Esta cuenta ya está registrada.");
+    // Capturing it again re-enables it and completes the clients that were left pending.
+    if (exact.exists) {
+      tx.update(accountRef, { active: true, beneficiaryName: account.beneficiaryName, methodTipo, updatedAt: FieldValue.serverTimestamp() });
+      tx.create(db.collection("commissionAuditEvents").doc(), { rootId: actor.rootId, ownerUid: actor.uid, actorUid: actor.uid, event: "PERSONAL_COMMISSION_ACCOUNT_REENABLED", accountId: accountRef.id, createdAt: FieldValue.serverTimestamp() });
+      return;
+    }
     if (existing.size >= 50) throw new HttpsError("resource-exhausted", "Límite de 50 cuentas.");
     if (existing.docs.some(doc => doc.id === fingerprint)) {
       throw new HttpsError("already-exists", "Esta cuenta ya está registrada.");
     }
-    tx.create(accountRef, { ownerUid: account.ownerUid, rootId: account.rootId, bankName: account.bankName, beneficiaryName: account.beneficiaryName, bankCode: account.bankCode, instrumentType: account.instrumentType, active: true, iqLinkStatus: "PENDING", encryptedInstrument, instrumentFingerprint: fingerprint, last4, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
+    tx.create(accountRef, { methodTipo, ownerUid: account.ownerUid, rootId: account.rootId, bankName: account.bankName, beneficiaryName: account.beneficiaryName, bankCode: account.bankCode, instrumentType: account.instrumentType, active: true, iqLinkStatus: "PENDING", encryptedInstrument, instrumentFingerprint: fingerprint, last4, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
     tx.create(db.collection("commissionAuditEvents").doc(), { rootId: actor.rootId, ownerUid: actor.uid, actorUid: actor.uid, event: "PERSONAL_COMMISSION_ACCOUNT_CREATED", accountId: accountRef.id, createdAt: FieldValue.serverTimestamp() });
   });
-  return { ok: true, accountId: accountRef.id, iqLinkStatus: "PENDING" };
+  const enablement = await enableAccountInAllClients(accountRef.id, keyBase64);
+  return { ok: true, accountId: accountRef.id, iqLinkStatus: "PENDING", ...enablement };
 });
 
 /** Revoke a personal destination without deleting historical payout references. */
@@ -146,7 +155,7 @@ export const deactivatePersonalCommissionAccount = onCall({ cors: true }, async 
   const actor = await commissionAccountActor(request);
   const accountId = cleanId(request.data?.accountId);
   const ref = db.doc(`personalCommissionAccounts/${accountId}`);
-  return db.runTransaction(async tx => {
+  const result = await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
     const account = snap.data();
     if (!account || account.rootId !== actor.rootId || account.ownerUid !== actor.uid) {
@@ -157,6 +166,8 @@ export const deactivatePersonalCommissionAccount = onCall({ cors: true }, async 
     tx.create(db.collection("commissionAuditEvents").doc(), { rootId: actor.rootId, ownerUid: actor.uid, actorUid: actor.uid, event: "PERSONAL_COMMISSION_ACCOUNT_DEACTIVATED", accountId, createdAt: FieldValue.serverTimestamp() });
     return { ok: true, idempotent: false };
   });
+  await disableInternalAccount(accountId);
+  return result;
 });
 
 /** Authenticated, audited full-number read for the owner or the same-root superadmin in Client Costs.
@@ -214,7 +225,7 @@ export const revealPersonalCommissionAccountNumber = onCall({ cors: true, secret
         ownerUid, accountId: snapshot.id, keyBase64,
       });
       const valid = account.instrumentType === "CLABE" ? /^\d{18}$/.test(number) :
-        account.instrumentType === "CARD" && /^\d{16,19}$/.test(number);
+        account.instrumentType === "CARD" && /^\d{15,19}$/.test(number);
       if (!valid || number.slice(-4) !== account.last4) throw new Error("Mismatch");
     } catch (error) {
       // Log a category only. Never log the number, cryptographic key or encrypted payload.

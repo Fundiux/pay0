@@ -60,7 +60,8 @@ export async function sendGateBlock(db: Firestore, read: (ref: any) => Promise<a
     }
     const client = await data("clients", clientId);
     if (sourceType === "DISPERSION_COMPROBANTE") {
-      if (isDispersionReceiptBlocked(dispersion, client)) return { reason: "OWNER_RECEIPT_BLOCKED", waitingUserIds: [] };
+      const method = await data("clientBeneficiaryMethods", clean(dispersion?.methodId));
+      if (isDispersionReceiptBlocked(dispersion, client, method)) return { reason: "OWNER_RECEIPT_BLOCKED", waitingUserIds: [] };
       if (clean(dispersion?.adminId)) owners.push(clean(dispersion?.adminId));
     }
     clientOwner = clean(client?.adminId || client?.createdBy);

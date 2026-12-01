@@ -290,6 +290,7 @@ export { setWhatsAppReplySimulation, getWhatsAppSimulatedReplies } from "./modul
 
 export { listPersonalCommissionAccounts, createPersonalCommissionAccount, deactivatePersonalCommissionAccount, revealPersonalCommissionAccountNumber } from "./modules/commissionDistributions/personalAccountCallables";
 export { saveClientCommissionAllocationDraft, getClientCommissionAllocationDraft, previewPostedClientCommissionAllocation } from "./modules/commissionDistributions/clientAllocationDraftCallables";
+export { syncInternalBeneficiariesOnClient } from "./modules/commissionDistributions/internalBeneficiaries";
 export { resolvePersonalCommissionAccountIq } from "./modules/commissionDistributions/personalAccountIqCallables";
 export { publishClientCommissionAllocation, getPublishedClientCommissionAllocation, activateClientCommissionAllocation } from "./modules/commissionDistributions/clientAllocationPublicationCallables";
 export { materializePostedClientCommissionAllocation } from "./modules/commissionDistributions/postedClientAllocationSnapshotCallables";
