@@ -41,7 +41,7 @@ async function enableInClient(account: Account, clientId: string, owner: Record<
       tx.get(db.doc(`clients/${clientId}`)), tx.get(methodRef), tx.get(db.doc(`personalCommissionAccounts/${account.id}`)),
     ]);
     const client = clientSnap.data() || {};
-    if (accountSnap.data()?.active !== true || !clientUsable(client, rootId) || !clientBelongsToUser(client, ownerUid)) return "SKIPPED_CLIENT";
+    if (accountSnap.data()?.active !== true || !clientUsable(client, rootId) || !clientBelongsToUser(client, ownerUid, owner.role)) return "SKIPPED_CLIENT";
     const marks = { internalAccount: true, internalOwnerUid: ownerUid, internalAccountId: account.id };
     if (methodSnap.exists) {
       // The account was already a beneficiary of this client: it becomes internal and keeps its own history.
@@ -108,7 +108,7 @@ export async function enableAccountInAllClients(accountId: string, keyBase64: st
   const ownerUid = text(data.ownerUid), rootId = text(data.rootId);
   const owner = (await db.doc(`users/${ownerUid}`).get()).data() || {};
   const queries = await Promise.all(CLIENT_OWNER_FIELDS.map(field => db.collection("clients").where(field, "==", ownerUid).get()));
-  const clients = new Map(queries.flatMap(query => query.docs).filter(doc => clientUsable(doc.data(), rootId) && clientBelongsToUser(doc.data(), ownerUid)).map(doc => [doc.id, doc.data()]));
+  const clients = new Map(queries.flatMap(query => query.docs).filter(doc => clientUsable(doc.data(), rootId) && clientBelongsToUser(doc.data(), ownerUid, owner.role)).map(doc => [doc.id, doc.data()]));
   let enabledClients = 0, pendingClients = 0;
   for (const clientId of clients.keys()) {
     try {
@@ -132,13 +132,22 @@ export const syncInternalBeneficiariesOnClient = onDocumentWritten({ document: "
   const clientId = event.params.clientId, rootId = text(after.rootId);
   const owners = [...new Set(CLIENT_OWNER_FIELDS.map(field => text(after[field])).filter(Boolean))];
   const existing = (await db.collection("clientBeneficiaryMethods").where("clientId", "==", clientId).get()).docs.filter(doc => doc.data().internalAccount === true);
-  await disableCopies(existing.filter(doc => !clientBelongsToUser(after, text(doc.data().internalOwnerUid))));
+  const users = new Map<string, Record<string, any>>();
+  const userOf = async (uid: string) => {
+    if (!users.has(uid)) users.set(uid, (await db.doc(`users/${uid}`).get()).data() || {});
+    return users.get(uid)!;
+  };
+  const lost: FirebaseFirestore.QueryDocumentSnapshot[] = [];
+  for (const doc of existing) {
+    const uid = text(doc.data().internalOwnerUid);
+    if (!clientBelongsToUser(after, uid, (await userOf(uid)).role)) lost.push(doc);
+  }
+  await disableCopies(lost);
   if (!clientUsable(after, rootId)) return;
   for (const ownerUid of owners) {
-    if (!clientBelongsToUser(after, ownerUid)) continue;
+    const owner = await userOf(ownerUid);
+    if (!clientBelongsToUser(after, ownerUid, owner.role)) continue;
     const accounts = await db.collection("personalCommissionAccounts").where("rootId", "==", rootId).where("ownerUid", "==", ownerUid).limit(50).get();
-    if (accounts.empty) continue;
-    const owner = (await db.doc(`users/${ownerUid}`).get()).data() || {};
     for (const doc of accounts.docs) {
       if (doc.data().active === true) await enableInClient(decrypt(doc.id, doc.data(), ACCOUNT_KEY.value()), clientId, owner);
     }

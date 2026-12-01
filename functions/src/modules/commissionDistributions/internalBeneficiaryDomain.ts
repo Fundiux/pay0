@@ -2,13 +2,18 @@ import { createHash } from "node:crypto";
 
 const text = (value: unknown) => String(value ?? "").trim();
 
-export const CLIENT_OWNER_FIELDS = ["adminId", "operadorId", "managedByUserId"] as const;
+export const CLIENT_OWNER_FIELDS = ["adminId", "operadorId", "managedByUserId", "createdBy"] as const;
 
-/** The user's clients: the ones they own or operate. A client nobody is assigned to belongs to whoever created it. */
-export function clientBelongsToUser(client: Record<string, unknown>, uid: string): boolean {
+/**
+ * The user's clients, by the same fields that list a user's clients: an operator's are the ones they operate or manage,
+ * anyone else's are the ones they own. managedByUserId defaults to whoever captured the client, so it only counts for an
+ * operator. A client without an owner belongs to whoever created it.
+ */
+export function clientBelongsToUser(client: Record<string, unknown>, uid: string, role: unknown): boolean {
   if (!uid) return false;
-  const assigned = CLIENT_OWNER_FIELDS.map(field => text(client[field])).filter(Boolean);
-  return assigned.length ? assigned.includes(uid) : text(client.createdBy) === uid;
+  if (text(role).toLowerCase() === "operador") return text(client.operadorId) === uid || text(client.managedByUserId) === uid;
+  const owner = text(client.adminId);
+  return owner ? owner === uid : text(client.createdBy) === uid;
 }
 
 /** Same id as createClientBeneficiary, so one account can never be captured twice in a client. */

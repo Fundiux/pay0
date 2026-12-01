@@ -7,11 +7,13 @@ const { clientBelongsToUser, internalMethodId, internalMethodTipo } = lib("commi
 const { isDispersionReceiptBlocked } = lib("documentDelivery/whatsappDeliveryDomain");
 const { normalizePersonalCommissionAccount } = lib("commissionDistributions/personalAccounts");
 
-assert.ok(clientBelongsToUser({ adminId: "u" }, "u"));
-assert.ok(clientBelongsToUser({ adminId: "a", operadorId: "u" }, "u"));
-assert.ok(clientBelongsToUser({ createdBy: "u" }, "u"));
-assert.ok(!clientBelongsToUser({ adminId: "a", createdBy: "u" }, "u"));
-assert.ok(!clientBelongsToUser({}, ""));
+assert.ok(clientBelongsToUser({ adminId: "u" }, "u", "superadmin"));
+assert.ok(clientBelongsToUser({ adminId: "a", operadorId: "u" }, "u", "operador"));
+assert.ok(clientBelongsToUser({ adminId: "a", managedByUserId: "u" }, "u", "operador"));
+assert.ok(clientBelongsToUser({ createdBy: "u" }, "u", "admin"));
+// A superadmin who captured another user's client does not receive it.
+assert.ok(!clientBelongsToUser({ adminId: "a", managedByUserId: "u", createdBy: "u" }, "u", "superadmin"));
+assert.ok(!clientBelongsToUser({}, "", "admin"));
 
 const clabe = "030580900049084062";
 assert.strictEqual(internalMethodId("c1", "CLABE", clabe), "cbm_" + createHash("sha1").update(`c1|CLABE|${clabe}`).digest("hex"));

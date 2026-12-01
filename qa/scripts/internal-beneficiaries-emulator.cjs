@@ -1,0 +1,91 @@
+'use strict';
+// A user's own accounts on a real Firestore emulator: enable, re-enable, deactivate, client trigger and blocked receipt.
+//   node scripts/run-firebase-clean-env.mjs emulators:exec --config firebase.emulator-tests.json --project demo-pay0 \
+//     --only firestore "node qa/scripts/internal-beneficiaries-emulator.cjs"
+const assert = require('node:assert/strict');
+assert.match(process.env.GCLOUD_PROJECT || '', /^demo-/, 'demo project required');
+assert.match(process.env.FIRESTORE_EMULATOR_HOST || '', /^127\.0\.0\.1:\d+$/, 'loopback Firestore emulator required');
+global.fetch = async () => { throw Error('EXTERNAL_NETWORK_FORBIDDEN'); };
+process.env.COMMISSION_ACCOUNT_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+
+const admin = require('../../functions/node_modules/firebase-admin');
+if (!admin.apps.length) admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT });
+const db = admin.firestore();
+const lib = '../../functions/lib/modules/';
+const accounts = require(lib + 'commissionDistributions/personalAccountCallables.js');
+const { syncInternalBeneficiariesOnClient } = require(lib + 'commissionDistributions/internalBeneficiaries.js');
+const { sendGateBlock } = require(lib + 'documentDelivery/whatsappUserSendGate.js');
+
+const run = `ib-${Date.now()}`, rootId = `${run}-root`, me = `${run}-me`, other = `${run}-other`;
+const clabe = '030580900049084062';
+const id = name => `${run}-${name}`;
+const auth = { uid: me, token: {} };
+const input = { beneficiaryName: 'EUNICE CALDERON', methodTipo: 'DEBITO', bankName: 'BAJIO', bankCode: '030', instrumentType: 'CLABE', instrumentNumber: clabe };
+const methods = async () => (await db.collection('clientBeneficiaryMethods').where('rootId', '==', rootId).get()).docs.map(doc => ({ id: doc.id, ...doc.data() }));
+const of = (rows, client) => rows.find(row => row.clientId === id(client));
+const create = () => accounts.createPersonalCommissionAccount.run({ auth, data: input });
+async function changeClient(name, patch) {
+  const ref = db.doc(`clients/${id(name)}`), before = (await ref.get()).data();
+  await ref.set(patch, { merge: true });
+  const after = (await ref.get()).data();
+  const snap = data => data ? { exists: true, data: () => data } : undefined;
+  await syncInternalBeneficiariesOnClient.run({ params: { clientId: id(name) }, data: { before: snap(before), after: snap(after) } });
+}
+
+(async () => {
+  await db.doc(`users/${me}`).set({ rootId, role: 'superadmin', userNumber: 1, username: 'me', active: true, isActive: true });
+  await db.doc(`users/${other}`).set({ rootId, role: 'admin', userNumber: 2, username: 'other', active: true, isActive: true });
+  const client = (name, data) => db.doc(`clients/${id(name)}`).set({ rootId, active: true, ...data });
+  await client('a', { adminId: me, clientNumber: 1 });
+  await client('b', { createdBy: me, clientNumber: 2 });
+  await client('nonumber', { adminId: me });
+  await client('foreign', { adminId: other, managedByUserId: me, createdBy: me, clientNumber: 3 });
+  await client('manual', { adminId: me, clientNumber: 4 });
+  // A beneficiary the client already had with the same account.
+  const { internalMethodId } = require(lib + 'commissionDistributions/internalBeneficiaryDomain.js');
+  const manualId = internalMethodId(id('manual'), 'CLABE', clabe);
+  await db.doc(`clientBeneficiaries/${id('manual-b')}`).set({ rootId, clientId: id('manual'), active: true, nombre: 'PREVIO' });
+  await db.doc(`clientBeneficiaryMethods/${manualId}`).set({ rootId, clientId: id('manual'), beneficiaryId: id('manual-b'), active: true, clabe });
+
+  const first = await create();
+  assert.deepEqual([first.totalClients, first.enabledClients, first.pendingClients], [4, 3, 1]);
+  let rows = await methods();
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every(row => row.internalAccount === true && row.internalOwnerUid === me));
+  assert.ok(!of(rows, 'foreign') && !of(rows, 'nonumber'));
+  assert.match(of(rows, 'a').beneficiaryFolio, /^B1C1U1$/);
+
+  const again = await create();
+  assert.equal(again.enabledClients, 3);
+  assert.equal((await methods()).length, 3);
+  assert.equal((await db.doc(`clientBeneficiaries/${of(await methods(), 'a').beneficiaryId}`).get()).data().beneficiaryFolio, 'B1C1U1');
+
+  await accounts.deactivatePersonalCommissionAccount.run({ auth, data: { accountId: first.accountId } });
+  rows = await methods();
+  assert.equal(of(rows, 'a').active, false);
+  assert.equal(of(rows, 'b').active, false);
+  assert.equal(of(rows, 'manual').active, true);
+
+  await create();
+  rows = await methods();
+  assert.ok(rows.every(row => row.active === true && row.internalDisabled === undefined));
+  assert.equal(rows.length, 3);
+
+  await client('new', { adminId: me, clientNumber: 5 });
+  const added = (await db.doc(`clients/${id('new')}`).get()).data();
+  await syncInternalBeneficiariesOnClient.run({ params: { clientId: id('new') }, data: { after: { exists: true, data: () => added } } });
+  assert.equal(of(await methods(), 'new').active, true);
+  await changeClient('new', { adminId: other });
+  assert.equal(of(await methods(), 'new').active, false);
+  await changeClient('new', { adminId: me });
+  assert.equal(of(await methods(), 'new').active, true);
+  await changeClient('nonumber', { clientNumber: 6 });
+  assert.equal(of(await methods(), 'nonumber').active, true);
+
+  const dispersionId = id('dispersion');
+  await db.doc(`clientDispersions/${dispersionId}`).set({ rootId, clientId: id('a'), adminId: me, methodId: of(await methods(), 'a').id });
+  const block = await sendGateBlock(db, ref => ref.get(), {}, { sourceType: 'DISPERSION_COMPROBANTE', sourceId: dispersionId, clienteId: id('a'), rootId });
+  assert.equal(block.reason, 'OWNER_RECEIPT_BLOCKED');
+  console.log('PASS internal beneficiaries emulator');
+  process.exit(0);
+})().catch(error => { console.error(error); process.exit(1); });
