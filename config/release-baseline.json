@@ -948,6 +948,14 @@
     {
       "commit": "d2b36e22",
       "capability": "Una cuenta se liga en IQ una vez y la liga se copia a todos los clientes sin consultar IQ"
+    },
+    {
+      "commit": "16b47ad4",
+      "capability": "Catalogo de comisionistas sin usuario por cliente"
+    },
+    {
+      "commit": "77ab9df6",
+      "capability": "Comprobantes a cuentas de comisionistas no llegan al cliente; sin numero legible siguen su curso"
     }
   ],
   "requiredText": [
