@@ -972,6 +972,30 @@
     {
       "commit": "575ff0f4",
       "capability": "Pagos importados de IQ resuelven su perfil de origen y mantienen aplicado/disponible al aplicarse en PAY0"
+    },
+    {
+      "commit": "f0fe6ce1",
+      "capability": "Simulacion de comisiones de comisionistas por cliente, solo lectura"
+    },
+    {
+      "commit": "af33764c",
+      "capability": "Monto exacto acepta factura del mes anterior creada hasta 5 dias antes del pago"
+    },
+    {
+      "commit": "4e0bb6fd",
+      "capability": "Pagos importados de IQ guardan y refrescan su estado IQ"
+    },
+    {
+      "commit": "76673204",
+      "capability": "Depositos IQ recientes de la sincronizacion diaria entran a la aplicacion automatica"
+    },
+    {
+      "commit": "4b27dcdb",
+      "capability": "Antes de aplicar un deposito importado de IQ se lee IQ en vivo; si ya no esta abierto va a revision"
+    },
+    {
+      "commit": "2351d7b1",
+      "capability": "La sincronizacion diaria registra por que fallo un grupo"
     }
   ],
   "requiredText": [
