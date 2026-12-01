@@ -14,6 +14,7 @@ import { generateCotizacionForSolicitudCore } from "../cotizaciones/callables";
 import { generateConstanciaRecepcionForSolicitudCore } from "../constancias/service";
 import { requireClientOperationalAccess } from "../clientDelegations/access";
 import { isOcTemplateHelp } from "../../utils/ocTemplateText";
+import { findSatFiscalRegime } from "../facturama/satReceiverRules";
 import { candidateToCommercialMetadata, decodeTextDocument, parseDelimitedText, parseLocaleAmount, recognitionLogEntry, recognitionSummary, recognizeOcFromRows, recognizeOcFromText, type OcRecognitionResult, type OcSourceFormat, type OcValidationContext } from "./ocRecognition";
 import { extractOcSemantically } from "./ocSemanticExtraction";
 
@@ -225,7 +226,7 @@ function parseNewIqTemplateRows(rows: string[][]): OcFiscalMetadata | undefined 
     clientRfc: label(fiscalRow?.[10]),
     clientAddress,
     cfdiUse: label(fiscalField("USO DEL CFDI")).match(/^[A-Z]\d{2}\b/)?.[0] || "",
-    fiscalRegime: label(fiscalRow?.[13]).match(/^\d{3}\b/)?.[0] || "",
+    fiscalRegime: findSatFiscalRegime(label(fiscalRow?.[13]).match(/^\d{3}\b/)?.[0]),
     postalCode,
     paymentMethod: label(fiscalField("METODO DE PAGO")).match(/^(PUE|PPD)\b/)?.[0] || "",
     paymentForm: label(fiscalField("FORMA DE PAGO")).match(/^\d{2}\b/)?.[0] || "",
@@ -368,9 +369,11 @@ export async function parseOcFiscalMetadataBuffer(buffer: Buffer, commercial = f
   // the semantic label lookup first, then search the full OC text as a safe
   // structural fallback rather than relying on a particular adjacent cell.
   const fullOcText = rows.flat().map(cell => String(cell || "")).join(" ");
-  const regimeRaw = field("REGIMEN FISCAL:") || fullOcText;
-  const regimeText = normalized(regimeRaw);
-  const regime = regimeRaw.match(/\b\d{3}\b/)?.[0]
+  // The numeric code is read only from the labelled field: searched across the
+  // whole sheet it picked up prices. Regime names are specific enough for that.
+  const regimeField = field("REGIMEN FISCAL:");
+  const regimeText = normalized(regimeField || fullOcText);
+  const regime = findSatFiscalRegime(regimeField)
     || (regimeText.includes("GENERAL DE LEY DE PERSONAS MORALES") ? "601" : "")
     || (regimeText.includes("PERSONAS MORALES CON FINES NO LUCRATIVOS") ? "603" : "")
     || (regimeText.includes("ACTIVIDADES EMPRESARIALES Y PROFESIONALES") ? "612" : "")

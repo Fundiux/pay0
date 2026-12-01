@@ -3,6 +3,7 @@ import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { resolveSolicitudFiscalClassification } from "./companyCatalog";
 import { belongsToPay0Dispatch, fiscalIssuerReason, loadPay0IssuerGuard, PAY0_DISPATCH_ID } from "./issuerGuard";
 import { satPaymentForm } from "./paymentTerms";
+import { cfdiCurrencyHoldReason, SAT_FISCAL_REGIMES } from "./satReceiverRules";
 
 const db = getFirestore();
 
@@ -24,7 +25,7 @@ function isValidRfc(value: string) {
 }
 
 function isValidFiscalRegime(value: string) {
-  return /^\d{3}$/.test(value);
+  return SAT_FISCAL_REGIMES.has(value);
 }
 
 function isValidPostalCode(value: string) {
@@ -171,11 +172,14 @@ export async function ensureAutomaticFacturamaDraftForSolicitud(input: {
     }, { merge: true });
     return { ok: true, skipped: false, reused: true, invoiceId: existingInvoice.ref.id, status: existingInvoiceData.status };
   }
+  const currencyHold = cfdiCurrencyHoldReason(solicitud);
+  const fiscalStatus = currencyHold ? "REVIEW_REQUIRED" : fiscal.status;
+  const fiscalReason = currencyHold || fiscal.reason || null;
   const invoiceRef = existingInvoice?.ref || db.collection("facturamaInvoices").doc();
   const idempotencyKey = `auto-solicitud-${rootId}-${solicitudId}`;
   const status = !complete
     ? "AUTO_DRAFT_NEEDS_RECEIVER_DATA"
-    : fiscal.status === "VALID"
+    : fiscalStatus === "VALID"
       ? "AUTO_DRAFT_FISCAL_VALIDATED"
       : "AUTO_DRAFT_FISCAL_REVIEW";
   const conceptDescription = operationalDescription(solicitud);
@@ -216,8 +220,8 @@ export async function ensureAutomaticFacturamaDraftForSolicitud(input: {
       taxObject: "02",
     }] : [],
     fiscalValidation: {
-      status: fiscal.status,
-      reason: fiscal.reason || null,
+      status: fiscalStatus,
+      reason: fiscalReason,
       productCode: fiscal.productCode || null,
       unitCode: fiscal.unitCode || null,
       companyCatalogVersion: fiscal.companyCatalogVersion || null,
@@ -248,8 +252,8 @@ export async function ensureAutomaticFacturamaDraftForSolicitud(input: {
     facturamaAutoDraftStatus: status,
     facturamaInvoiceId: invoiceRef.id,
     facturamaReceiverDataComplete: complete,
-    fiscalValidationStatus: fiscal.status,
-    fiscalValidationReason: fiscal.reason || null,
+    fiscalValidationStatus: fiscalStatus,
+    fiscalValidationReason: fiscalReason,
     financialCycleStatus: "INCOME_REQUIRES_EXPENSE",
     expenseProposalStatus: "PENDING_RULES",
     facturamaSyncUpdatedAt: FieldValue.serverTimestamp(),

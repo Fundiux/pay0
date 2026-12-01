@@ -7,6 +7,7 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { assertAuthorized } from "../../utils/authGuard";
 import { db, getMyUser, requireAuth } from "../sharedCallables/helpers";
 import { finalizeSolicitudDocumentVersionTx } from "../solicitudDocuments/lifecycle";
+import { cfdiCurrencyHoldReason, SAT_FISCAL_REGIMES } from "./satReceiverRules";
 import { assertPay0Issuer, fiscalIssuerReason, PAY0_DISPATCH_ID } from "./issuerGuard";
 import { logActivityBatch } from "../../utils/logActivity";
 import { isConfirmedFacturamaCancellation } from "./cancellationStatus";
@@ -59,6 +60,14 @@ function authorization(): string {
   return `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
 }
 
+/** Facturama's Message is generic; the rejected fields come in ModelState. */
+function facturamaErrorDetail(parsed: any, body: string): string {
+  const message = String(parsed?.Message || parsed?.message || "").trim();
+  const state = parsed?.ModelState && typeof parsed.ModelState === "object" ? Object.entries(parsed.ModelState) : [];
+  const fields = state.map(([field, errors]) => `${field}: ${([] as unknown[]).concat(errors).join(" ")}`).join("; ");
+  return [message, fields].filter(Boolean).join(" | ") || String(body || "").trim();
+}
+
 async function requestFacturama(baseUrl: string, path: string, init: RequestInit = {}): Promise<any> {
   const response = await fetch(`${baseUrl}${path}`, {
     ...init,
@@ -69,7 +78,7 @@ async function requestFacturama(baseUrl: string, path: string, init: RequestInit
   let parsed: any = null;
   try { parsed = body ? JSON.parse(body) : null; } catch { parsed = body; }
   if (!response.ok) {
-    const detail = clean(parsed?.Message || parsed?.message || parsed?.ModelState || body || `HTTP ${response.status}`, 1000);
+    const detail = clean(facturamaErrorDetail(parsed, body) || `HTTP ${response.status}`, 1000);
     throw Object.assign(new HttpsError(response.status === 401 || response.status === 403 ? "permission-denied" : "failed-precondition", `Facturama ${baseUrl.includes("apisandbox") ? "sandbox" : "producción"} rechazó la solicitud (${response.status}): ${detail}`), { providerStatus: response.status });
   }
   return parsed;
@@ -215,6 +224,12 @@ async function issueFacturamaInvoice(request: any, options: { environment: Factu
         return;
       }
       if (current.status === emittingStatus) throw new HttpsError("aborted", "Ya existe una emisión en proceso; no se reintenta para evitar duplicados.");
+      // Checked on the fresh records: drafts were validated before these rules existed.
+      if (!current.facturamaCfdiId) {
+        const currencyHold = cfdiCurrencyHoldReason(source.data());
+        if (currencyHold) throw new HttpsError("failed-precondition", currencyHold);
+        if (!SAT_FISCAL_REGIMES.has(clean(current.receiver?.fiscalRegime, 3))) throw new HttpsError("failed-precondition", "El régimen fiscal del receptor no existe en el catálogo del SAT. Corrígelo en la ficha del cliente o en la OC.");
+      }
       claimedInvoice = current;
       tx.update(invoiceRef, { status: emittingStatus, facturamaEnvironment: options.environment, facturamaAttemptedAt: FieldValue.serverTimestamp(), facturamaAttemptedBy: uid, updatedAt: FieldValue.serverTimestamp() });
     });
