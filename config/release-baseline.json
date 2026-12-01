@@ -996,6 +996,10 @@
     {
       "commit": "2351d7b1",
       "capability": "La sincronizacion diaria registra por que fallo un grupo"
+    },
+    {
+      "commit": "b345a02b",
+      "capability": "Pagos aplicados en PAY0 se envian a IQ en la siguiente corrida sin esperar el cursor"
     }
   ],
   "requiredText": [
