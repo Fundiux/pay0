@@ -18,6 +18,7 @@ import { parseIqDispersion, resolveDispersionClient } from "./dispersionPlan";
 import { ensureIqClientIdentity, repairIqClientIdentities } from "./clientNumber";
 import { applyClientCreates, catalogFromOperations, clientCreateCandidateStats, clientRowForPlan, planClientCreates, readIqClientCatalog } from "./clientCreate";
 import { postRecoveredPagoToWallet } from "./pagoPosting";
+import { syncImportedPagoIqStatus } from "./pagoIqStatus";
 import { isIqDailySyncImport } from "../iq/historicalImportGuard";
 import { detectIqDispersions } from "./dispersions";
 
@@ -267,6 +268,12 @@ async function syncGroup(ctx: Context, groupId: string, window: { start: string;
     const posted = await postRecoveredPagos(ctx.rootId, groupId, iqDeposits, tracker);
     result.pagosPosted = posted.posted;
     extraReviews.push(...posted.reviews);
+    try {
+      const group = P4_PLAN_GROUPS[groupId];
+      if (group) { const synced = await syncImportedPagoIqStatus(db(), ctx.rootId, group.canonicalIqProfileId, iqDeposits); tracker.writes += synced; if (synced) console.log("IQ_DAILY_SYNC_PAGO_IQ_STATUS", JSON.stringify({ groupId, updated: synced })); }
+    } catch (error) {
+      console.error("IQ_DAILY_SYNC_PAGO_IQ_STATUS_FAILED", JSON.stringify({ groupId, message: (error instanceof Error ? error.message : String(error)).slice(0, 160) }));
+    }
   }
   if (finalManifest && result.status === "COMPLETE") {
     const reviews = attachDisplay([...reviewItems(finalManifest).filter(review => !extraResolved.some(row => row.entityType === review.entityType && row.iqEntityId === review.iqEntityId)), ...failures, ...extraReviews], displayIndex);
