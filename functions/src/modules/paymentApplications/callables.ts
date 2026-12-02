@@ -1243,7 +1243,13 @@ async function processPaymentApplicationAutomationCandidate(
   //
   // UNKNOWN_REVIEW_REQUIRED / REJECTED_REVIEW_REQUIRED:
   // STOP absoluto; nunca repetir automaticamente.
-  if (executionStatus !== "NOT_EXECUTED") {
+  // Excepcion: un pago importado de IQ (DAILY_SYNC) detenido de forma segura (FAILED_SAFE) se reintenta,
+  // porque IQ pudo ya tener la aplicacion hecha a mano y el ejecutor la enlaza sin enviar nada.
+  const retriableSafeStop =
+    executionStatus === "FAILED_SAFE" &&
+    cleanDispatchUpper(params.pago.iqPaymentApplicationStatus) === "PREVALIDATED" &&
+    isIqDailySyncImport(params.pago);
+  if (executionStatus !== "NOT_EXECUTED" && !retriableSafeStop) {
     return {
       action: "SKIPPED",
       executionStatus,
