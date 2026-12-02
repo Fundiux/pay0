@@ -1000,6 +1000,14 @@
     {
       "commit": "b345a02b",
       "capability": "Pagos aplicados en PAY0 se envian a IQ en la siguiente corrida sin esperar el cursor"
+    },
+    {
+      "commit": "f4959d98",
+      "capability": "Una aplicacion PAY0 se enlaza a la aplicacion que ya existe en IQ en lugar de fallar o reenviar"
+    },
+    {
+      "commit": "1b1be817",
+      "capability": "Fecha de emision manual (maximo 72 h) para CFDI de Trostre en produccion"
     }
   ],
   "requiredText": [
