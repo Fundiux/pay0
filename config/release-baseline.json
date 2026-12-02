@@ -1012,6 +1012,14 @@
     {
       "commit": "e561bb2d",
       "capability": "El automatico reintenta pagos importados de IQ detenidos de forma segura para enlazar su aplicacion"
+    },
+    {
+      "commit": "5d70e75d",
+      "capability": "La fecha de emision de Trostre se precarga con la fecha de la orden de compra o la de hoy"
+    },
+    {
+      "commit": "d4fb5709",
+      "capability": "Un pago importado de IQ deja de reintentarse tras 12 paros seguros y queda para revision"
     }
   ],
   "requiredText": [
