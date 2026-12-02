@@ -7,6 +7,7 @@ import { belongsToPay0Dispatch } from "../facturama/issuerGuard";
 import { shouldSuppressIqHistoricalImport } from "../iq/historicalImportGuard";
 import { context } from "../controlCenter/callables";
 import { logActivityTx } from "../../utils/logActivity";
+import { isIqConfirmedApplication } from "./iqPaidElsewhere";
 
 const clean = (v: unknown) => String(v || "").trim();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,7 +31,7 @@ export async function reconcilePaymentComplement(applicationId: string, deletedA
     if (!solicitud || !pago || solicitud.rootId !== app.rootId || pago.rootId !== app.rootId) throw Error("COMPLEMENT_SCOPE_MISMATCH");
     const invoiceUuid = clean(solicitud.facturaUuid || solicitud.uuidCfdi || solicitud.iqInvoiceUuid).toUpperCase();
     const provider = belongsToPay0Dispatch(app.rootId, solicitud.despachoId) && solicitud.facturamaEnvironment === "PRODUCTION" && solicitud.facturamaInvoiceId ? "FACTURAMA" : clean(solicitud.iqId || solicitud.iqFolio || solicitud.folioIq || solicitud.iqSolicitudId) ? "IQ" : "EMISOR";
-    const appliedInIq = app.iqApplicationStatus === "IQ_APPLIED" && app.iqActionExecuted === true;
+    const appliedInIq = isIqConfirmedApplication(app);
     const amountMinor = Math.round(Number(app.montoAplicado || 0) * 100);
     const fiscalComplete = uuid.test(invoiceUuid) && Number.isSafeInteger(amountMinor) && amountMinor > 0;
     const cancelled = [solicitud.status, pago.status].some(value => ["CANCELADA", "CANCELADO", "RECHAZADA", "RECHAZADO"].includes(clean(value).toUpperCase()));

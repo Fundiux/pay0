@@ -2,6 +2,7 @@ import { db } from "../sharedCallables/helpers";
 import { inspectIqComplementGate } from "./complementGates";
 import { complementRequestId } from "./complementFollowup";
 import { hash, text } from "./complementPolicy";
+import { iqConfirmedDepositId, isIqConfirmedApplication } from "./iqPaidElsewhere";
 
 export type LocalIqRecoveryState = "READY_FOR_IQ_LOOKUP" | "WAITING_IQ_APPLICATION" | "LOCAL_EVIDENCE_INCOMPLETE" | "GATE_BLOCKED" | "ALREADY_RECEIVED" | "NOT_APPLICABLE";
 
@@ -21,7 +22,7 @@ export async function assessLocalIqRecovery(rootId: string, applicationId: strin
       !request || request.rootId !== rootId || request.applicationId !== applicationId || request.provider !== "IQ")
     return { state: "LOCAL_EVIDENCE_INCOMPLETE" as LocalIqRecoveryState, reason: "REP_SOURCE_INCOMPLETE" };
   if (request.status === "RECEIVED") return { state: "ALREADY_RECEIVED" as LocalIqRecoveryState, reason: "REP_ALREADY_RECEIVED" };
-  if (app.iqApplicationStatus !== "IQ_APPLIED" || app.iqActionExecuted !== true)
+  if (!isIqConfirmedApplication(app))
     return { state: "WAITING_IQ_APPLICATION" as LocalIqRecoveryState, reason: "REP_IQ_APPLICATION_NOT_CONFIRMED" };
   if (!app.iqPlanId || !app.iqExecutionAttemptId || !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(request.invoiceUuid || "") ||
       request.invoiceUuid !== text(solicitud.facturaUuid || solicitud.uuidCfdi || solicitud.iqInvoiceUuid).toUpperCase() ||
@@ -32,7 +33,7 @@ export async function assessLocalIqRecovery(rootId: string, applicationId: strin
     db.doc(`pagoApplicationIqPlans/${app.iqPlanId}`).get(), db.doc(`pagoApplicationIqAttempts/${app.iqExecutionAttemptId}`).get(),
   ]);
   const plan = planSnap.data(), attempt = attemptSnap.data();
-  const profileId = text(plan?.iqExecutionProfileId), depositId = text(plan?.plan?.pagoIqFolio || plan?.pagoIqFolio);
+  const profileId = text(plan?.iqExecutionProfileId), depositId = text(iqConfirmedDepositId(app, plan));
   if (!plan || plan.rootId !== rootId || plan.pagoId !== app.pagoId || !attempt || attempt.rootId !== rootId ||
       attempt.planId !== app.iqPlanId || attempt.profileId !== profileId || !text(attempt.createdBy) ||
       !profileId || !/^\d{3,20}$/.test(depositId))

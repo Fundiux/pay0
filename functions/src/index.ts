@@ -39,6 +39,7 @@ export {
   diagnosePagoApplicationIqMethods,
 } from "./modules/paymentApplications/callables";
 export { applyPaymentAutomaticallyOnReconciliation, applyPaymentAutomaticallyOnReceipt, applyPaymentsAutomaticallyOnInvoice, reevaluatePaymentsInReviewDaily } from "./modules/paymentApplications/automaticApplication";
+export { markPaymentApplicationPaidInIq } from "./modules/paymentApplications/iqPaidElsewhereCallable";
 export { notifyUnmatchedPayment, listPagosSinSolicitud, decidePagoSinSolicitud } from "./modules/paymentApplications/unmatchedPaymentReview";
 
 export { addSolicitudNota, addPagoNota } from "./modules/notes/callables";

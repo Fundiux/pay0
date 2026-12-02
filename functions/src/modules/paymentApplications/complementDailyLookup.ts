@@ -5,6 +5,7 @@ import { assessLocalIqRecovery } from "./complementRecoveryPlan";
 import { claimIqComplementCanaryLookup, inspectIqComplementGate } from "./complementGates";
 import { assertSource, dayMexico, millis, text } from "./complementPolicy";
 import { verifiedDocuments } from "./complementCanary";
+import { iqConfirmedDepositId, isIqConfirmedApplication } from "./iqPaidElsewhere";
 import * as providers from "./complementProviders";
 import { SafetyRuntime, reportProtectedFailure } from "../automationSafety/runtime";
 import { REP_DAILY_BATCH_ADMISSIONS, transientComplementFailure } from "./complementRetryPolicy";
@@ -56,7 +57,7 @@ export async function checkDueIqFollowup(requestId: string, now = new Date(), ad
   if (preview.state === "GATE_BLOCKED") { await finishBlocked(requestId, rootId, now, preview.reason); return "BLOCKED"; }
   if (preview.state !== "READY_FOR_IQ_LOOKUP") { await finishException(requestId, rootId, preview.reason); return "EXCEPTION"; }
   const app = (await db.doc(`pagoAplicaciones/${initial.applicationId}`).get()).data();
-  if (!app || app.rootId !== rootId || app.iqApplicationStatus !== "IQ_APPLIED" || app.iqActionExecuted !== true)
+  if (!app || app.rootId !== rootId || !isIqConfirmedApplication(app))
     { await finishException(requestId, rootId, "REP_IQ_APPLICATION_CHANGED"); return "EXCEPTION"; }
   const [solicitudSnap, pagoSnap, planSnap, attemptSnap] = await Promise.all([
     db.doc(`solicitudes/${app.solicitudId}`).get(), db.doc(`pagos/${app.pagoId}`).get(),
@@ -71,7 +72,7 @@ export async function checkDueIqFollowup(requestId: string, now = new Date(), ad
       attempt.planId !== app.iqPlanId || attempt.profileId !== plan.iqExecutionProfileId || !pago?.moneda)
     { await finishException(requestId, rootId, "REP_IQ_CONTEXT_CHANGED"); return "EXCEPTION"; }
   const job = { rootId, provider: "IQ", applicationId: initial.applicationId, profileId: text(plan.iqExecutionProfileId),
-    depositId: text(plan.plan?.pagoIqFolio || plan.pagoIqFolio), actorUid: text(attempt.createdBy), clientId: text(solicitud?.clienteId) };
+    depositId: text(iqConfirmedDepositId(app, plan)), actorUid: text(attempt.createdBy), clientId: text(solicitud?.clienteId) };
   if (!/^\d{3,20}$/.test(job.depositId) || !job.profileId || !job.actorUid || !job.clientId)
     { await finishException(requestId, rootId, "REP_IQ_CONTEXT_CHANGED"); return "EXCEPTION"; }
   const claimed = await db.runTransaction(async tx => {

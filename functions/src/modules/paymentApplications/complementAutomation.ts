@@ -20,6 +20,7 @@ import { saveComplementDocuments } from "./complementDocuments";
 import { SafetyRuntime, CONSERVATIVE_POLICY, markProtectedEffectIntent, confirmProtectedEffect,
   reportProtectedFailure, reportProtectedDeferral, classifyFailure, type TechnicalOrigin, type Result } from "../automationSafety/runtime";
 import { REP_DAILY_BATCH_ADMISSIONS, isRetryableComplementCode, nextDailyCheck, transientComplementFailure } from "./complementRetryPolicy";
+import { iqConfirmedDepositId, isIqConfirmedApplication } from "./iqPaidElsewhere";
 
 const jobs = () => db.collection("paymentComplementJobs");
 const errorCode = (e: any) => /^[A-Z0-9_]+$/.test(e?.message || "") ? e.message : "REP_OPERATION_FAILED";
@@ -200,11 +201,11 @@ export async function enqueueComplement(applicationId: string): Promise<EnqueueO
   let provider = "FACTURAMA", depositId = "", profileId = "", actorUid = text(app.createdBy);
   if (source.provider === "IQ") {
     provider = "IQ";
-    if (app.iqApplicationStatus !== "IQ_APPLIED" || app.iqActionExecuted !== true || !app.iqPlanId)
+    if (!isIqConfirmedApplication(app) || !app.iqPlanId)
       return { result: "DEFERRED", reason: "REP_APPLICATION_DEPENDENCY_PENDING" };
     const plan = (await db.doc(`pagoApplicationIqPlans/${app.iqPlanId}`).get()).data();
     if (!plan || plan.rootId !== app.rootId || plan.pagoId !== app.pagoId) throw Error("REP_IQ_PLAN_SCOPE");
-    depositId = text(plan.plan?.pagoIqFolio || plan.pagoIqFolio); profileId = text(plan.iqExecutionProfileId);
+    depositId = text(iqConfirmedDepositId(app, plan)); profileId = text(plan.iqExecutionProfileId);
     const attempt = (await db.doc(`pagoApplicationIqAttempts/${app.iqExecutionAttemptId}`).get()).data();
     if (!attempt || attempt.rootId !== app.rootId || attempt.profileId !== profileId || attempt.planId !== app.iqPlanId) throw Error("REP_IQ_ATTEMPT_SCOPE");
     actorUid = text(attempt.createdBy);
@@ -300,7 +301,7 @@ export async function executeComplement(id: string, adapter = providers, options
         action: ["create", "conciliate"], clientId, permission: "operatePagos"});
     };
     if (job.provider === "IQ") {
-      if (app.iqApplicationStatus !== "IQ_APPLIED" || app.iqActionExecuted !== true) throw Error("REP_IQ_NOT_APPLIED");
+      if (!isIqConfirmedApplication(app)) throw Error("REP_IQ_NOT_APPLIED");
       const lookupGate = await inspectIqComplementGate(job, "LOOKUP");
       if (!lookupGate.allowed) { await updateJob(id, { status: "PAUSED", gateReason: lookupGate.reason }, `Hugo no puede consultar IQ: ${lookupGate.reason}.`); return; }
       const lookupClaim = await claimIqComplementGate(id, "LOOKUP");
@@ -483,7 +484,7 @@ export async function checkComplementDaily(id: string, now = new Date(), adapter
 
 const safety = new SafetyRuntime(db);
 const enqueueFields = ["rootId", "status", "invoiceType", "solicitudId", "pagoId", "montoAplicado", "numeroParcialidad",
-  "saldoAnterior", "saldoInsoluto", "iqApplicationStatus", "iqActionExecuted", "iqPlanId", "iqExecutionAttemptId",
+  "saldoAnterior", "saldoInsoluto", "iqApplicationStatus", "iqActionExecuted", "iqPaidDepositId", "iqPlanId", "iqExecutionAttemptId",
   "iqComplementStatus", "iqComplementUuid", "iqComplementXmlUploadId", "iqComplementPdfUploadId", "iqComplementDocumentOwner",
   "originActorUid", "originRootId", "originIqProfileId", "originIqContext", "identityRevision"];
 

@@ -246,6 +246,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   manualLinkPagoIqDeposit: { module: "./modules/iq/pagoDepositCallables", export: "manualLinkPagoIqDeposit" },
   manualLinkPagoIqDepositHttp: { module: "./modules/iq/pagoDepositCallables", export: "manualLinkPagoIqDepositHttp" },
   markAgent007MessagesRead: { module: "./modules/agent007/callables", export: "markAgent007MessagesRead" },
+  markPaymentApplicationPaidInIq: { module: "./modules/paymentApplications/iqPaidElsewhereCallable", export: "markPaymentApplicationPaidInIq" },
   markWhatsAppReplyCorrection: { module: "./modules/whatsappAutoReply/modeCallables", export: "markWhatsAppReplyCorrection" },
   materializePostedClientCommissionAllocation: { module: "./modules/commissionDistributions/postedClientAllocationSnapshotCallables", export: "materializePostedClientCommissionAllocation" },
   mergeDuplicateClientCallable: { module: "./modules/clients/mergeCallables", export: "mergeDuplicateClientCallable" },

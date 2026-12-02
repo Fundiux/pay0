@@ -36,7 +36,7 @@ import {
   loadEnabledIqAutomationRoots,
 } from "../iq/automationRuntime";
 
-async function resolveActor(request: any): Promise<PaymentApplicationActor> {
+export async function resolveActor(request: any): Promise<PaymentApplicationActor> {
   const uid = requireAuth(request);
   const me = await getMyUser(uid);
   const role = requireRole(me, ["superadmin", "admin", "operador"]) as PaymentApplicationActor["role"];
