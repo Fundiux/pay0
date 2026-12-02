@@ -49,3 +49,22 @@ export function evaluatePaidElsewhere(input: {
   if (cents(deposit.sum) !== cents(input.amount)) return { ok: false, reason: "IQ_DEPOSIT_AMOUNT_DIFFERS" };
   return { ok: true, applicationId: paying.applicationId, depositId: paying.depositId };
 }
+
+export type ActiveInvoice = { kind: "ONE"; id: string } | { kind: "NONE" } | { kind: "AMBIGUOUS" };
+const DEAD = new Set(["RECHAZADA", "CANCELADA", "CANCELADO", "RECHAZADO"]);
+
+/** True when the invoice IQ holds under the stored id can no longer be the one that was paid. */
+export const isDeadIqInvoice = (invoice: Row | undefined) => !invoice || DEAD.has(norm(invoice.operation_status));
+
+/**
+ * The live invoice that replaces a rejected or cancelled one: same folio (and series when both have one), same client and
+ * company, same amount. Exactly one, or nothing.
+ */
+export function selectActiveIqInvoice(rows: unknown, target: { folio: string; serie?: string; client: string; company: string; amount: number; excludeId: string }): ActiveInvoice {
+  const found = (Array.isArray(rows) ? rows : []).filter((row: Row) =>
+    clean(row?.folio) === target.folio && clean(row?.id) !== target.excludeId && norm(row?.operation_status) === "EN OPERACION" &&
+    norm(row?.client) === norm(target.client) && norm(row?.company) === norm(target.company) && cents(row?.sum) === cents(target.amount) &&
+    (!clean(target.serie) || !clean(row?.series) || norm(row.series) === norm(target.serie)) && /^\d+$/.test(clean(row?.id)));
+  const ids = Array.from(new Set(found.map((row: Row) => clean(row.id))));
+  return ids.length === 1 ? { kind: "ONE", id: ids[0] } : ids.length === 0 ? { kind: "NONE" } : { kind: "AMBIGUOUS" };
+}

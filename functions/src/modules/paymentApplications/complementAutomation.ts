@@ -21,6 +21,7 @@ import { SafetyRuntime, CONSERVATIVE_POLICY, markProtectedEffectIntent, confirmP
   reportProtectedFailure, reportProtectedDeferral, classifyFailure, type TechnicalOrigin, type Result } from "../automationSafety/runtime";
 import { REP_DAILY_BATCH_ADMISSIONS, isRetryableComplementCode, nextDailyCheck, transientComplementFailure } from "./complementRetryPolicy";
 import { iqConfirmedDepositId, isIqConfirmedApplication } from "./iqPaidElsewhere";
+import { isPaidElsewhereCandidate, reconcilePaidInIqOtherDeposit } from "./iqPaidElsewhereAuto";
 
 const jobs = () => db.collection("paymentComplementJobs");
 const errorCode = (e: any) => /^[A-Z0-9_]+$/.test(e?.message || "") ? e.message : "REP_OPERATION_FAILED";
@@ -671,9 +672,14 @@ export async function runProtectedRepDaily(now = new Date(), adapter = providers
   let importedQuery = db.collection("pagoAplicaciones").orderBy(FieldPath.documentId()).limit(50);
   if (checkpoint.importedCursor) importedQuery = importedQuery.startAfter(checkpoint.importedCursor);
   const imported = await importedQuery.get();
+  let paidElsewhereChecks = 0;
   for (const row of imported.docs) {
     if (Date.now() >= deadline) break;
-    try { if (row.data().status === "APLICADA" && row.data().invoiceType === "PPD") await protectedEnqueueComplement(row.id, "SCHEDULER"); }
+    try {
+      // A PPD application IQ settled with another deposit is recognised here, before the complement follow-up looks at it (read-only in IQ, one try a day each, small cap per run).
+      if (paidElsewhereChecks < 5 && isPaidElsewhereCandidate(row.data()) && (await reconcilePaidInIqOtherDeposit(row.id, { write: true, now })).state !== "SKIPPED") paidElsewhereChecks++;
+      if (row.data().status === "APLICADA" && row.data().invoiceType === "PPD") await protectedEnqueueComplement(row.id, "SCHEDULER");
+    }
     catch (error) { console.error("REP_IMPORTED_RECONCILIATION_EXCEPTION", row.id, errorCode(error)); }
     await checkpointRef.set({ importedCursor: row.id, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   }
