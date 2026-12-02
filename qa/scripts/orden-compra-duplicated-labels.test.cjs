@@ -241,6 +241,32 @@ async function main() {
   assert.equal(municipalLight.worksheets[0].getCell("A27").value, "Conservar esta nota");
   console.log("PASS orden municipal con celdas combinadas, cliente, RFC, PPD y nota");
 
+  // Plantilla real de Trostre/Acier: la fila "Nota:" va vacía junto a "Subtotal:" y el total trae fracciones de centavo.
+  for (const [name, subtotal, iva, total, expected] of [
+    ["trostre-nota-vacia", 43103.45, 6896.55, 50000, 50000],
+    ["acier-total-con-fraccion", 84482.76, 13517.2416, 98000.0016, 98000],
+  ]) {
+    const real = new ExcelJS.Workbook();
+    const realSheet = real.addWorksheet("OC");
+    for (const [address, value] of Object.entries({
+      A1: "Orden de Compra", A3: "PROVEEDOR:", C3: "Proveedor QA",
+      A7: "Razón Social:", C7: "Cliente QA", A8: "RFC:", C8: "ABC850101A49",
+      A16: "Método de Pago:", C16: "PUE", A17: "Moneda", C17: "MXN", A18: "Forma de Pago", C18: "99", A19: "Uso de CFDI:", C19: "G03",
+      A23: "Nota:", E23: "Subtotal:", F23: subtotal, E24: "Tasa", F24: 0.16, E25: "IVA:", F25: iva, E26: "TOTAL:", F26: total,
+    })) realSheet.getCell(address).value = value;
+    realSheet.getRow(21).values = ["Cantidad", "Clave Unidad", "Clave Concepto", "Concepto", "Precio Unitario", "Importe"];
+    realSheet.getRow(22).values = [1, "E48", "72141702", "Renta de barreras", subtotal, subtotal];
+    const realFile = new File([await real.xlsx.writeBuffer()], `${name}.xlsx`);
+    const [light] = await prepareOrdenCompraAttachments(realFile, uploadLimit);
+    assert.ok(light.attachment, `${name}: ${light.error}`);
+    assert.equal(light.parsed.total, expected, name);
+    assert.equal(light.parsed.clienteNombre, "Cliente QA", name);
+    const lightBook = new ExcelJS.Workbook();
+    await lightBook.xlsx.load(await light.attachment.arrayBuffer());
+    assert.notEqual(lightBook.worksheets[0].getCell("A27").value, "Subtotal:", `${name}: la nota no debe copiar la etiqueta Subtotal`);
+  }
+  console.log("PASS copia ligera con fila Nota vacía y total con fracción de centavo");
+
   const classified = await applyOcUploadClassification(attachment, uploadLimit, async lines => {
     assert.deepEqual(lines.map(line => line.description), ["Servicio de prueba", "Segunda partida de prueba"]);
     return [{ line: 1, productCode: "81112100", unitCode: "E48", method: "GENERAL_SAT_CLASS" },

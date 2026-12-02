@@ -177,10 +177,10 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
     H12: "Concepto", N12: "Cantidad", O12: "Tasa IVA", P12: "Precio Unitario", Q12: "Importe",
     [`A${subtotalRow}`]: "OBSERVACIONES",
     [`A${ivaRow}`]: [candidate.number ? `OC ${candidate.number}` : "", noteValue(rows)].filter(Boolean).join("\n"),
-    [`N${subtotalRow}`]: "Moneda", [`O${subtotalRow}`]: "Subtotal", [`Q${subtotalRow}`]: candidate.subtotal,
+    [`N${subtotalRow}`]: "Moneda", [`O${subtotalRow}`]: "Subtotal", [`Q${subtotalRow}`]: roundCents(candidate.subtotal),
     [`N${ivaRow}`]: recognition.issues.includes("CURRENCY_ASSUMED_MXN") ? "" : candidate.currency,
-    [`O${ivaRow}`]: "IVA", [`Q${ivaRow}`]: candidate.iva,
-    [`O${totalRow}`]: "Total", [`Q${totalRow}`]: candidate.total,
+    [`O${ivaRow}`]: "IVA", [`Q${ivaRow}`]: roundCents(candidate.iva),
+    [`O${totalRow}`]: "Total", [`Q${totalRow}`]: roundCents(candidate.total),
   };
   for (const [address, value] of Object.entries(cells)) sheet.getCell(address).value = value === "" ? null : value;
   candidate.items.forEach((item, index) => {
@@ -208,7 +208,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   for (const row of [1, 3, 6, 12, subtotalRow, totalRow]) {
     sheet.getRow(row).font = { bold: true };
   }
-  return { workbook, sheet, expectedTotal: candidate.total };
+  return { workbook, sheet, expectedTotal: roundCents(candidate.total) };
 }
 
 async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, maxBytes: number) {
