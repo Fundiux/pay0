@@ -70,5 +70,17 @@ async function seed(id, { pago = {}, plan = {}, execution = 'FAILED_SAFE' } = {}
   result = await continuePaymentApplicationImmediately('imp-dup');
   check(queued.length, 1, 'an already queued plan does not get a second task');
 
+  // Retry cap: 11 attempts still queue the 12th; 12 attempts stop for review and the pago stops being a candidate
+  await seed('imp-11', { pago: synced, plan: { iqExecutionDispatchAttemptCount: 11 } });
+  result = await continuePaymentApplicationImmediately('imp-11');
+  check([result.action, queued.length], ['QUEUED', 2], 'attempt 12 is still queued');
+  await seed('imp-12', { pago: synced, plan: { iqExecutionDispatchAttemptCount: 12 } });
+  result = await continuePaymentApplicationImmediately('imp-12');
+  const capped = (await db.doc('pagos/imp-12').get()).data();
+  check([result.action, queued.length, Boolean(capped.iqSafeStopRetryExhaustedAt), capped.iqPaymentApplicationAutomationLastAction], ['SKIPPED', 2, true, 'SAFE_STOP_RETRY_LIMIT'], 'after 12 attempts nothing is queued and the pago is marked for review');
+  result = await continuePaymentApplicationImmediately('imp-12');
+  check([result.action, queued.length], ['SKIPPED', 2], 'an exhausted pago is no longer a candidate');
+  check(require('../../functions/lib/modules/paymentApplications/callables').isPaymentApplicationAutomationCandidate({ ...capped, iqSafeStopRetryExhaustedAt: new Date() }, rootId), false, 'candidate check excludes exhausted pagos');
+
   console.log(JSON.stringify({ ok: true, checks, externalActions: 0 }));
 })().then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });

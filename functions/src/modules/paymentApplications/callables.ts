@@ -1048,7 +1048,7 @@ export function isPaymentApplicationAutomationCandidate(
     );
   // A deposit recovered from IQ whose send stopped safely (IQ no longer had the balance) is looked at again: the dispatcher links
   // an application IQ already holds, or sends it if the balance is open again.
-  const retriableSafeStop = executionStatus === "FAILED_SAFE" && applicationStatus === "PREVALIDATED" && isIqDailySyncImport(pago);
+  const retriableSafeStop = executionStatus === "FAILED_SAFE" && applicationStatus === "PREVALIDATED" && isIqDailySyncImport(pago) && !pago.iqSafeStopRetryExhaustedAt;
   if (!["", "NOT_EXECUTED", "NOT_REQUESTED"].includes(executionStatus) && !retriableSafeStop) return false;
 
   if (
@@ -1157,6 +1157,9 @@ async function buildPaymentApplicationAutomationActor(
   };
 }
 
+// A deposit recovered from IQ that keeps stopping safely is retried this many times, then left for review.
+const MAX_SAFE_STOP_RETRIES = 12;
+
 async function processPaymentApplicationAutomationCandidate(
   params: {
     rootId: string;
@@ -1248,7 +1251,21 @@ async function processPaymentApplicationAutomationCandidate(
   const retriableSafeStop =
     executionStatus === "FAILED_SAFE" &&
     cleanDispatchUpper(params.pago.iqPaymentApplicationStatus) === "PREVALIDATED" &&
-    isIqDailySyncImport(params.pago);
+    isIqDailySyncImport(params.pago) &&
+    !params.pago.iqSafeStopRetryExhaustedAt;
+  if (retriableSafeStop) {
+    const planSnap = await db.doc(`pagoApplicationIqPlans/${planResult.planId}`).get();
+    const attempts = Math.floor(Number(planSnap.get("iqExecutionDispatchAttemptCount")) || 0);
+    if (attempts >= MAX_SAFE_STOP_RETRIES) {
+      await db.doc(`pagos/${params.pagoId}`).update({
+        iqSafeStopRetryExhaustedAt: FieldValue.serverTimestamp(),
+        iqPaymentApplicationAutomationLastAction: "SAFE_STOP_RETRY_LIMIT",
+        iqPaymentApplicationAutomationLastError: `IQ no tiene la aplicacion despues de ${attempts} intentos; requiere revision.`,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return { action: "SKIPPED", executionStatus, planId: planResult.planId };
+    }
+  }
   if (executionStatus !== "NOT_EXECUTED" && !retriableSafeStop) {
     return {
       action: "SKIPPED",
