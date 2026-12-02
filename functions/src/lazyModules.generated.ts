@@ -31,6 +31,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   checkFacturamaCancellations: { module: "./modules/facturama/sandboxCallables", export: "checkFacturamaCancellations" },
   checkIqCancellationReceiptsDaily: { module: "./modules/iq/cancellationReceiptImport", export: "checkIqCancellationReceiptsDaily" },
   checkPaymentComplementsDaily: { module: "./modules/paymentApplications/complementAutomation", export: "checkPaymentComplementsDaily" },
+  classifySolicitudOcForUpload: { module: "./modules/solicitudDocuments/callables", export: "classifySolicitudOcForUpload" },
   cloneCorporateTemplateBase: { module: "./modules/canonicalCenter/service", export: "cloneCorporateTemplateBase" },
   closeAssetPosition: { module: "./modules/assets/callables", export: "closeAssetPosition" },
   configurePaymentComplementAutomation: { module: "./modules/paymentApplications/complementAutomation", export: "configurePaymentComplementAutomation" },
