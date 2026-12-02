@@ -10,7 +10,7 @@ import { lookupGlobalSatConcept } from "./satGlobalCatalog";
 import { getCanonicalCatalogAttestation } from "./canonicalCatalogAttestations";
 import { canonicalSatPairExists, canonicalSatSnapshotSourceSha256 } from "./canonicalSatKeys";
 import { assertPay0Issuer } from "./issuerGuard";
-import { matchOcSatLine, type OcSatLine } from "./ocSatClassification";
+import { matchOcSatLine, mostGeneralOcSatPair, ocSatSelectionFromMethod, selectOcSatFallback, type OcSatLine, type OcSatSelection } from "./ocSatClassification";
 
 const REQUIRED_HEADERS = [
   "CLAVE_SAT",
@@ -356,10 +356,14 @@ export async function classifyOcCompanySatLines(input: { rootId: string; company
   const attested = getCanonicalCatalogAttestation(catalog.companyRfc, sourceSha256);
   const verifiedPairs = new Map<string, ReturnType<typeof lookupGlobalSatConcept>>();
   const classifyLine = async (line: OcSatLine, index: number) => {
-    const match = matchOcSatLine(line, catalog.entries);
-    if (!match.entry) {
-      return { line: index + 1, reason: match.reason };
+    const matched = matchOcSatLine(line, catalog.entries);
+    // Owner rule: a line never stays without a key. See selectOcSatFallback.
+    const fallback = matched.entry ? undefined : selectOcSatFallback(line, catalog.entries);
+    if (!matched.entry && !fallback) {
+      return { line: index + 1, reason: "OC_SAT_NO_GENERAL_KEY", detail: matched.reason };
     }
+    const match = matched.entry ? matched : { entry: fallback!.entry, method: fallback!.method };
+    const selection: OcSatSelection = fallback ? fallback.selection : ocSatSelectionFromMethod(match.method);
     const { productCode, unitCode } = match.entry;
     if (!/^\d{8}$/.test(productCode) || !/^[A-Z0-9]{2,3}$/.test(unitCode)) {
       return { line: index + 1, reason: "OC_SAT_PAIR_INVALID" };
@@ -373,7 +377,7 @@ export async function classifyOcCompanySatLines(input: { rootId: string; company
       }
     }
     return {
-      line: index + 1, productCode, unitCode, method: match.method,
+      line: index + 1, productCode, unitCode, method: match.method, selection,
       ...(match.entry.ocGeneralFallback === true || match.method === "GENERAL_SAT_CLASS" || ("generalConcept" in match && match.generalConcept === true)
         ? { concept: match.entry.commercialDescription } : {}),
     };
@@ -382,9 +386,14 @@ export async function classifyOcCompanySatLines(input: { rootId: string; company
   for (let start = 0; start < lines.length; start += 12) {
     results.push(...await Promise.all(lines.slice(start, start + 12).map((line, index) => classifyLine(line, start + index))));
   }
+  // Informational only: it never stops IQ or the CFDI draft.
+  const coded = results.filter(line => "productCode" in line) as Array<{ productCode: string; unitCode: string }>;
+  const pairs = new Set(coded.map(line => `${line.productCode}/${line.unitCode}`));
+  const general = pairs.size > 1 ? mostGeneralOcSatPair(coded) : coded[0];
   return {
     status: results.some(line => line.reason) ? "REVIEW_REQUIRED" as const : "CLASSIFIED" as const,
     version, sourceSha256, lines: results,
+    ...(general ? { invoiceConcept: { productCode: general.productCode, unitCode: general.unitCode, selection: pairs.size > 1 ? "GENERAL_FALLBACK" as const : "UNICA" as const } } : {}),
   };
 }
 
@@ -416,13 +425,13 @@ export async function resolveSolicitudFiscalClassification(input: { rootId: stri
   const unitCode = text(input.solicitud?.satUnitCode || input.solicitud?.claveUnidad || input.solicitud?.fiscalClassification?.unitCode, 3).toUpperCase();
   const classification = input.solicitud?.ocSatClassification;
   const lines = classification?.lines;
-  // Facturama's draft uses one concept for the full amount. An OC's general
-  // concept can cover that amount only when it covers every line of that OC.
-  if (classification?.companyId === input.companyId &&
-      classification?.uploadId === input.solicitud?.ocFiscalMetadataUploadId && Array.isArray(lines) &&
-      lines.some(line => line?.concept) &&
-      (classification.status !== "CLASSIFIED" || lines.some(line => line?.productCode !== productCode || line?.unitCode !== unitCode))) {
-    return { status: "SAT_CLASSIFICATION_REVIEW_REQUIRED", reason: "OC_SAT_GENERAL_DOES_NOT_COVER_INVOICE" };
+  // Facturama's draft uses one concept for the full amount. When the OC lines use different keys the draft
+  // takes the most general one; it never stops the draft.
+  const invoice = classification?.companyId === input.companyId &&
+    classification?.uploadId === input.solicitud?.ocFiscalMetadataUploadId ? classification?.invoiceConcept : undefined;
+  const mixed = Array.isArray(lines) && lines.some(line => line?.productCode && (line.productCode !== productCode || line.unitCode !== unitCode));
+  if (invoice?.productCode && invoice?.unitCode && (!productCode || mixed)) {
+    return resolveCompanyInvoiceConcept({ rootId: input.rootId, companyId: input.companyId, productCode: invoice.productCode, unitCode: invoice.unitCode });
   }
   return resolveCompanyInvoiceConcept({ rootId: input.rootId, companyId: input.companyId, productCode, unitCode });
 }

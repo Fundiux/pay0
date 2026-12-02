@@ -394,7 +394,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
       ].filter(Boolean);
 
       if (filled.length > 0) {
-        setOrdenCompraParseMsg("Se adjuntará la copia ligera. " + (
+        setOrdenCompraParseMsg((attachment === file ? "" : "Se adjuntará la copia ligera. ") + (
           missing.length > 0
             ? `OC leida. Autollenado: ${filled.join(", ")}. Falta revisar: ${missing.join(", ")}.`
             : `OC leida. Autollenado completo usando TOTAL OC y Factura subtotal.`
@@ -514,7 +514,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
   const isOrdenCompraFile = (file: File | null) => {
     if (!file) return false;
     const name = String(file.name || "").toLowerCase();
-    return name.endsWith(".xlsx");
+    return name.endsWith(".xlsx") || name.endsWith(".csv");
   };
 
   const isFacturaXmlFile = (file: File | null) => {
@@ -527,11 +527,11 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
     if (!file || submission.current || saving.current) return;
 
     if (!isOrdenCompraFile(file) && !isFacturaXmlFile(file)) {
-      alert("Selecciona una orden de compra Excel .xlsx o una factura XML.");
+      alert("El archivo debe ser Orden de Compra Excel o CSV, o Factura XML.");
       return;
     }
 
-    if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES && isFacturaXmlFile(file)) {
+    if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES && (variant === "mat" || !/\.xlsx$/i.test(file.name))) {
       alert("El archivo no debe exceder 1 MB.");
       return;
     }
@@ -816,7 +816,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
               <div>
                 <div className="text-[12px] text-slate-200">Orden de Compra o Factura XML *</div>
                 <div className="text-[11px] text-slate-500">
-                  Excel .xlsx o factura XML. La orden se adjunta como copia ligera.
+                  Excel .xlsx, .csv o factura XML. Un Excel se adjunta como copia ligera.
                 </div>
               </div>
               <UploadCloud size={18} className="text-sky-300" />
@@ -827,7 +827,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
               <input
                 type="file"
                 className="hidden"
-                accept=".xlsx,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/xml,application/xml"
+                accept=".xlsx,.csv,.xml,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/xml,application/xml"
                 disabled={isSubmitting || Boolean(submission.current)}
                 onChange={(e) => {
                   setSolicitudSourceFromFile(e.target.files?.[0] || null);

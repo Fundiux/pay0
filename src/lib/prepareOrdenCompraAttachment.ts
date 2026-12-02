@@ -1,5 +1,5 @@
 import type { DataValidation, Workbook, Worksheet } from "exceljs";
-import { isNewIqOrdenCompraLayout, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
+import { isNewIqOrdenCompraLayout, parseOrdenCompraFile, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
 import { normalizeOrdenCompraSheetKey } from "./ordenCompraTotalResolver";
 import { loadSpreadsheetWorkbook, readSpreadsheetWorksheet } from "./spreadsheetReader";
 import { normalizeOcLabel, OC_BLOCKING_ISSUES, OC_NOTE_LABEL, parseLocaleAmount, recognizeOcFromRows, roundCents } from "../../functions/src/modules/solicitudDocuments/ocRecognition";
@@ -284,6 +284,11 @@ export async function prepareOrdenCompraAttachment(file: File, maxBytes: number)
 }
 
 export async function prepareOrdenCompraWithPreview(file: File, maxBytes: number) {
+  // CSV and PDF orders are uploaded as they are; only Excel orders get a light copy.
+  if (!/\.xlsx$/i.test(file.name)) {
+    if (file.size > maxBytes) throw new Error("El archivo excede el limite de 1 MB.");
+    return { attachment: file, parsed: await parseOrdenCompraFile(file) };
+  }
   const parsed = preparedCopies.get(file);
   if (parsed && file.size <= maxBytes) return { attachment: file, parsed };
   const [result] = await prepareSheets(file, maxBytes, false);
@@ -292,7 +297,7 @@ export async function prepareOrdenCompraWithPreview(file: File, maxBytes: number
 }
 
 type OcUploadLine = { productCode: string; unit: string; description: string };
-type OcUploadClassification = { line: number; productCode?: string; unitCode?: string; method?: string };
+type OcUploadClassification = { line: number; productCode?: string; unitCode?: string; method?: string; selection?: string };
 
 export async function applyOcUploadClassification(
   file: File,
@@ -319,7 +324,7 @@ export async function applyOcUploadClassification(
   let changed = false;
   for (const { line, productCode, unitCode, method } of classifications) {
     const target = candidates[line - 1];
-    if ((method !== "GENERAL_CATALOG_FAMILY" && method !== "GENERAL_SAT_CLASS") || !target || !productCode || !/^\d{8}$/.test(productCode) || !unitCode || !/^[A-Z0-9]{2,3}$/.test(unitCode)) continue;
+    if (!["GENERAL_CATALOG_FAMILY", "GENERAL_SAT_CLASS", "BEST_MATCH", "GENERAL_FALLBACK"].includes(String(method)) || !target || !productCode || !/^\d{8}$/.test(productCode) || !unitCode || !/^[A-Z0-9]{2,3}$/.test(unitCode)) continue;
     sheet.getCell(`D${target.row}`).value = productCode;
     if (!target.unit.trim()) sheet.getCell(`B${target.row}`).value = unitCode;
     changed = true;
@@ -335,6 +340,8 @@ export async function prepareOrdenCompraForUpload(
   maxBytes: number,
   classify: (lines: OcUploadLine[]) => Promise<OcUploadClassification[]>,
 ): Promise<OrdenCompraUploadCopy> {
+  // CSV and PDF are normal: they upload as they are, without a warning.
+  if (!/\.xlsx$/i.test(file.name)) return { file };
   try {
     const attachment = await prepareOrdenCompraAttachment(file, maxBytes);
     return { file: await applyOcUploadClassification(attachment, maxBytes, classify) };

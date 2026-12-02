@@ -5,7 +5,7 @@ import { openBoundedWorkbook, createWorkbookStructureBudget, WorkbookLimitError 
 import { logActivity, logActivityTx } from "../../utils/logActivity";
 import { HttpsError } from "firebase-functions/v2/https";
 import { MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, buildSolicitudDocumentStoragePath, getSolicitudDocumentTypeLabel, normalizeSolicitudDocumentType, sanitizeDocumentLabel, sanitizeFilename } from "./domain";
-import { OC_IQ_REVIEW_MESSAGE } from "./ocIqReview";
+import { OC_IQ_REVIEW_MESSAGE, ocNeedsIqReview } from "./ocIqReview";
 import { enqueueIqCreationForSolicitud } from "../iq/solicitudCreateQueueCallables";
 import { finalizeSolicitudDocumentVersionTx } from "./lifecycle";
 import { linkSolicitudToMaterialityOperationCore } from "../materiality/service";
@@ -744,10 +744,6 @@ export async function initSolicitudDocumentUploadCore(request: any) {
     throw new HttpsError("invalid-argument", "solicitudId y originalName son obligatorios.");
   }
 
-  if (documentType === "ORDEN_COMPRA" && !/\.xlsx$/i.test(originalName)) {
-    throw new HttpsError("invalid-argument", "La orden de compra debe ser un Excel .xlsx.");
-  }
-
   if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) {
     throw new HttpsError("invalid-argument", "Tamaño de archivo inválido.");
   }
@@ -1032,8 +1028,9 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
       }
       if (documentType === "ORDEN_COMPRA") {
         const sameIssuer = ocCompanyId === String(solicitudH4D58H.companyId || solicitudH4D58H.empresaId || "").trim();
-        ocRequiresIqReview = !sameIssuer || !ocCommercialMetadata || ocSatClassification?.status !== "CLASSIFIED" ||
-          Boolean(ocRecognition && ocRecognition.status !== "ACCEPTED");
+        // IQ waits only when the OC could not be read or belongs to another issuer.
+        // The SAT classification below is for control and never stops IQ or the CFDI draft.
+        ocRequiresIqReview = ocNeedsIqReview({ sameIssuer, hasCommercialMetadata: Boolean(ocCommercialMetadata), recognitionStatus: ocRecognition?.status });
         // Why the active OC was or was not read; reason codes and figures only.
         tx.set(solicitudRef, {
           ocIqReview: ocRequiresIqReview

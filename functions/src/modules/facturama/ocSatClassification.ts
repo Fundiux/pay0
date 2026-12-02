@@ -155,3 +155,61 @@ export function matchOcSatLine(line: OcSatLine, entries: CompanyCatalogEntry[]) 
   }
   return { entry, method: productCode ? "EXPLICIT_CODE" : "EXACT_CATALOG_DESCRIPTION" } as const;
 }
+
+export type OcSatSelection = "EXACTA" | "MEJOR_COINCIDENCIA" | "GENERAL_FALLBACK";
+
+const trailingZeros = (code: string) => /0*$/.exec(code)?.[0].length ?? 0;
+
+function usableEntries(entries: CompanyCatalogEntry[]) {
+  return entries.filter(entry => entry?.status === "AUTORIZADO" && /^\d{8}$/.test(entry.productCode) &&
+    /^[A-Z0-9]{2,3}$/.test(normalized(entry.unitCode)));
+}
+
+function overlap(terms: string[], entry: CompanyCatalogEntry) {
+  const own = new Set([entry.commercialDescription, entry.satDescription, ...(entry.ocDescriptionTerms || [])].flatMap(descriptionTerms));
+  const wanted = new Set(terms);
+  let shared = 0;
+  for (const term of wanted) if (own.has(term)) shared++;
+  return wanted.size ? shared / wanted.size : 0;
+}
+
+/**
+ * Owner rule: a line never stays without a key. After the exact and family matches fail, take the
+ * catalog key that best matches the description; when none matches well, take the most general
+ * authorized key of the right type (product or service). Returns undefined only when the catalog
+ * has no general key at all, so the caller can report it without stopping anything.
+ */
+export function selectOcSatFallback(line: OcSatLine, entries: CompanyCatalogEntry[]):
+  { entry: CompanyCatalogEntry; selection: "MEJOR_COINCIDENCIA" | "GENERAL_FALLBACK"; method: "BEST_MATCH" | "GENERAL_FALLBACK" } | undefined {
+  const usable = usableEntries(entries);
+  const terms = descriptionTerms(line.description);
+  const scored = usable.map(entry => ({ entry, score: terms.length ? overlap(terms, entry) : 0 }))
+    .filter(candidate => candidate.score > 0).sort((a, b) => b.score - a.score);
+  const top = scored[0];
+  if (top && top.score >= 0.5 && !scored.some(other => other !== top && other.score === top.score && other.entry.productCode !== top.entry.productCode)) {
+    return { entry: top.entry, selection: "MEJOR_COINCIDENCIA", method: "BEST_MATCH" };
+  }
+
+  const unit = normalized(line.unit);
+  const counts = usable.reduce((acc, entry) => acc.set(entry.type, (acc.get(entry.type) || 0) + 1), new Map<string, number>());
+  const type = top?.entry.type ||
+    (unit === "E48" || unit === "ACT" ? "SERVICIO" : ["H87", "KGM", "LTR", "MTR", "XBX", "XPK"].includes(unit) ? "PRODUCTO" : "") ||
+    [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
+  const ofType = usable.filter(entry => entry.type === type);
+  const pool = ofType.some(entry => entry.ocGeneralFallback === true)
+    ? ofType.filter(entry => entry.ocGeneralFallback === true)
+    : ofType.filter(entry => trailingZeros(entry.productCode) >= 2);
+  const general = [...pool].sort((a, b) => trailingZeros(b.productCode) - trailingZeros(a.productCode) ||
+    overlap(terms, b) - overlap(terms, a))[0];
+  return general ? { entry: general, selection: "GENERAL_FALLBACK", method: "GENERAL_FALLBACK" } : undefined;
+}
+
+export function ocSatSelectionFromMethod(method: string): OcSatSelection {
+  return method === "GENERAL_CATALOG_FAMILY" || method === "GENERAL_SAT_CLASS" ? "MEJOR_COINCIDENCIA" : "EXACTA";
+}
+
+/** The most general pair covers a mixed OC with a single CFDI concept. */
+export function mostGeneralOcSatPair<T extends { productCode?: string; unitCode?: string }>(lines: T[]) {
+  const coded = lines.filter(line => line.productCode && line.unitCode);
+  return [...coded].sort((a, b) => trailingZeros(b.productCode!) - trailingZeros(a.productCode!))[0];
+}

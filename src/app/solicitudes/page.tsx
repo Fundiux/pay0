@@ -301,18 +301,18 @@ const SolicitudRow = React.memo(({
             )}
             {s?.ocSatClassification && (
               <details className="text-[10px] text-slate-300">
-                <summary className={s.ocSatClassification.status === "REVIEW_REQUIRED" ? "cursor-pointer text-amber-300" : "cursor-pointer"}>
-                  {s.ocSatClassification.status === "REVIEW_REQUIRED" ? "Claves SAT por revisar" : "Claves SAT de la orden"}
+                <summary className={s.ocSatClassification.lines?.some((line: { selection?: string; reason?: string }) => line.selection === "GENERAL_FALLBACK" || line.reason) || s.ocSatClassification.status === "REVIEW_REQUIRED" ? "cursor-pointer text-amber-300" : "cursor-pointer"}>
+                  {s.ocSatClassification.lines?.some((line: { selection?: string; reason?: string }) => line.selection === "GENERAL_FALLBACK" || line.reason) || s.ocSatClassification.status === "REVIEW_REQUIRED" ? "Claves SAT con aviso" : "Claves SAT de la orden"}
                 </summary>
                 {s.ocSatClassification.lines?.length ? (
                   <ul className="mt-1 space-y-1 pl-3">
-                    {s.ocSatClassification.lines.map((line: { line: number; productCode?: string; unitCode?: string; concept?: string }) => (
+                    {s.ocSatClassification.lines.map((line: { line: number; productCode?: string; unitCode?: string; concept?: string; selection?: string }) => (
                       <li key={line.line}>
-                        Partida {line.line} · {line.productCode ? [line.productCode, line.unitCode, line.concept].filter(Boolean).join(" · ") : "Revisar"}
+                        Partida {line.line} · {line.productCode ? [line.productCode, line.unitCode, line.concept, ({ EXACTA: "Coincidencia exacta", MEJOR_COINCIDENCIA: "Mejor coincidencia", GENERAL_FALLBACK: "Clave general: sin coincidencia en el catálogo" } as Record<string, string>)[line.selection || ""]].filter(Boolean).join(" · ") : "Sin clave general en el catálogo de la empresa"}
                       </li>
                     ))}
                   </ul>
-                ) : <p className="pl-3">Revisa el catálogo autorizado de la empresa emisora.</p>}
+                ) : <p className="pl-3">El catálogo de la empresa emisora no está disponible para clasificar esta orden.</p>}
               </details>
             )}
 

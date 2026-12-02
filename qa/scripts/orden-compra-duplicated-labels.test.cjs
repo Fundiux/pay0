@@ -284,12 +284,17 @@ async function main() {
     assert.deepEqual(lines.map(line => line.description), ["Segunda partida de prueba"]);
     return [];
   });
-  await assert.rejects(prepareOrdenCompraAttachment(new File(["contenido"], "orden.pdf"), uploadLimit), /Excel .xlsx/);
+  await assert.rejects(prepareOrdenCompraAttachment(new File(["contenido"], "orden.pdf"), uploadLimit), /\.xlsx/);
   // La copia ligera es una mejora: si falla, se conserva el archivo original y la subida continúa.
   const pdf = new File(["contenido"], "orden.pdf");
   const pdfResult = await prepareOrdenCompraForUpload(pdf, uploadLimit, async () => []);
+  // CSV y PDF se aceptan como siempre: suben el original y no es un aviso de error.
   assert.equal(pdfResult.file, pdf);
-  assert.match(pdfResult.fallbackReason, /Excel .xlsx/);
+  assert.equal(pdfResult.fallbackReason, undefined);
+  const csv = new File(["a,b\n1,2"], "orden.csv");
+  const csvResult = await prepareOrdenCompraForUpload(csv, uploadLimit, async () => []);
+  assert.equal(csvResult.file, csv);
+  assert.equal(csvResult.fallbackReason, undefined);
   const emptyBook = new ExcelJS.Workbook();
   emptyBook.addWorksheet("Hoja").getCell("A1").value = "sin partidas";
   const emptyFile = new File([await emptyBook.xlsx.writeBuffer()], "vacia.xlsx");
