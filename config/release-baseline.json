@@ -1020,6 +1020,14 @@
     {
       "commit": "d4fb5709",
       "capability": "Un pago importado de IQ deja de reintentarse tras 12 paros seguros y queda para revision"
+    },
+    {
+      "commit": "dcbc40e4",
+      "capability": "OC ligera con deteccion de cliente, respaldo al original, clave SAT por mejor coincidencia o general sin frenar, y freno de IQ solo por OC ilegible o emisor distinto"
+    },
+    {
+      "commit": "1f611a41",
+      "capability": "El guard de descubrimiento espera 461 endpoints con classifySolicitudOcForUpload"
     }
   ],
   "requiredText": [
