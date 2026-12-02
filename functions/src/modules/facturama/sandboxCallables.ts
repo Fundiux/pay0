@@ -8,7 +8,8 @@ import { assertAuthorized } from "../../utils/authGuard";
 import { db, getMyUser, requireAuth } from "../sharedCallables/helpers";
 import { finalizeSolicitudDocumentVersionTx } from "../solicitudDocuments/lifecycle";
 import { cfdiCurrencyHoldReason, SAT_FISCAL_REGIMES } from "./satReceiverRules";
-import { assertPay0Issuer, fiscalIssuerReason, PAY0_DISPATCH_ID } from "./issuerGuard";
+import { assertPay0Issuer, fiscalIssuerReason, PAY0_DISPATCH_ID, TROSTRE_RFC } from "./issuerGuard";
+import { trostreIssueDate } from "./issueDate";
 import { logActivityBatch } from "../../utils/logActivity";
 import { isConfirmedFacturamaCancellation } from "./cancellationStatus";
 import { facturamaCancellationBlock, PENDING_WINDOW_MS } from "./cancellationGuard";
@@ -193,6 +194,12 @@ async function issueFacturamaInvoice(request: any, options: { environment: Factu
       return { ProductCode: item.productCode, Description: item.description, Unit: item.unit, UnitCode: item.unitCode, Quantity: item.quantity, UnitPrice: item.unitPrice, Subtotal: subtotal, TaxObject: item.taxObject, ...(taxable ? { Taxes: [{ Total: tax, Name: "IVA", Base: subtotal, Rate: 0.16, IsRetention: false }] } : {}), Total: money(subtotal + tax) };
     });
     const payload = { NameId: 1, CfdiType: "I", ExpeditionPlace: issuer.expeditionPlace, Folio: folio, PaymentForm: satPaymentForm(invoice.paymentMethod, invoice.paymentForm), PaymentMethod: invoice.paymentMethod, Currency: invoice.currency || "MXN", Issuer: { FiscalRegime: issuer.fiscalRegime, Rfc: issuer.rfc, Name: issuer.name }, Receiver: { Rfc: invoice.receiver.rfc, Name: clean(invoice.receiver.name, 254).toUpperCase(), CfdiUse: invoice.receiver.cfdiUse, FiscalRegime: invoice.receiver.fiscalRegime, TaxZipCode: invoice.receiver.postalCode }, Items: items, ...(clean(solicitud.ordenCompraFolio, 100) ? { OrderNumber: clean(solicitud.ordenCompraFolio, 100) } : {}) }; // White-label: no PAY0 text or internal folio in what the client sees.
+    // Optional back-dated issue date: Trostre only, production only, SAT 72h window.
+    const requestedIssueDate = clean(request.data?.issueDate, 10);
+    if (requestedIssueDate) {
+      if (options.environment !== "PRODUCTION" || issuer.rfc !== TROSTRE_RFC) throw new HttpsError("failed-precondition", "La fecha de emisión manual solo está habilitada para Trostre en producción.");
+      Object.assign(payload, { Date: trostreIssueDate(requestedIssueDate) });
+    }
     const replacementOfUuid = clean(solicitud.replacementOfUuid, 64).toUpperCase();
     if (solicitud.replacementOfSolicitudId && !/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/.test(replacementOfUuid)) {
       throw new HttpsError("failed-precondition", "La sustitucion no tiene UUID original valido para la relacion 04.");

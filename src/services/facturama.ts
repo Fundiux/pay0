@@ -31,8 +31,8 @@ export async function saveFacturamaIssuerConfig(input: { companyId: string; issu
 export async function issueFacturamaSandboxInvoice(invoiceId: string) {
   return (await httpsCallable<{ invoiceId: string }, { ok: boolean; reused: boolean; status: string; uuid?: string; xmlUploadId?: string; pdfUploadId?: string }>(functions, "issueFacturamaSandboxInvoice", { timeout: 120000 })({ invoiceId })).data;
 }
-export async function issueFacturamaProductionInvoice(invoiceId: string) {
-  return (await httpsCallable<{ invoiceId: string; confirmation: string }, { ok: boolean; reused: boolean; status: string; uuid?: string; xmlUploadId?: string; pdfUploadId?: string }>(functions, "issueFacturamaProductionInvoice", { timeout: 120000 })({ invoiceId, confirmation: "EMITIR_CFDI_REAL" })).data;
+export async function issueFacturamaProductionInvoice(invoiceId: string, issueDate?: string) {
+  return (await httpsCallable<{ invoiceId: string; confirmation: string; issueDate?: string }, { ok: boolean; reused: boolean; status: string; uuid?: string; xmlUploadId?: string; pdfUploadId?: string }>(functions, "issueFacturamaProductionInvoice", { timeout: 120000 })({ invoiceId, confirmation: "EMITIR_CFDI_REAL", ...(issueDate ? { issueDate } : {}) })).data;
 }
 export async function reconcileFacturamaIssuedMetadata() {
   return (await httpsCallable<Record<string, never>, { ok: boolean; repaired: number; skipped: number; failed: number }>(functions, "reconcileFacturamaIssuedMetadata", { timeout: 120000 })({})).data;
