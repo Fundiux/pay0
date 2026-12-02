@@ -13,7 +13,7 @@ require.extensions[".ts"] = (module, filename) => {
 
 const { resolveOrdenCompraTotalsFromFile } = require("../../src/lib/ordenCompraTotalResolver.ts");
 const { parseOrdenCompraWorkbookFile } = require("../../src/lib/ordenCompraParser.ts");
-const { applyOcUploadClassification, prepareOrdenCompraAttachment, prepareOrdenCompraAttachments } = require("../../src/lib/prepareOrdenCompraAttachment.ts");
+const { applyOcUploadClassification, prepareOrdenCompraAttachment, prepareOrdenCompraAttachments, prepareOrdenCompraForUpload } = require("../../src/lib/prepareOrdenCompraAttachment.ts");
 
 const uploadLimit = 1024 * 1024;
 
@@ -285,6 +285,23 @@ async function main() {
     return [];
   });
   await assert.rejects(prepareOrdenCompraAttachment(new File(["contenido"], "orden.pdf"), uploadLimit), /Excel .xlsx/);
+  // La copia ligera es una mejora: si falla, se conserva el archivo original y la subida continúa.
+  const pdf = new File(["contenido"], "orden.pdf");
+  const pdfResult = await prepareOrdenCompraForUpload(pdf, uploadLimit, async () => []);
+  assert.equal(pdfResult.file, pdf);
+  assert.match(pdfResult.fallbackReason, /Excel .xlsx/);
+  const emptyBook = new ExcelJS.Workbook();
+  emptyBook.addWorksheet("Hoja").getCell("A1").value = "sin partidas";
+  const emptyFile = new File([await emptyBook.xlsx.writeBuffer()], "vacia.xlsx");
+  const emptyResult = await prepareOrdenCompraForUpload(emptyFile, uploadLimit, async () => []);
+  assert.equal(emptyResult.file, emptyFile);
+  assert.ok(emptyResult.fallbackReason);
+  const classifierDown = await prepareOrdenCompraForUpload(attachment, uploadLimit, async () => { throw new Error("sin red"); });
+  assert.equal(classifierDown.file, attachment);
+  assert.match(classifierDown.fallbackReason, /sin red/);
+  const healthy = await prepareOrdenCompraForUpload(attachment, uploadLimit, async () => []);
+  assert.equal(healthy.fallbackReason, undefined);
+  console.log("PASS fallback al archivo original cuando falla la copia ligera");
   console.log("PASS copia ligera con plantilla nueva y anterior, varias hojas, validación de partidas y rechazo de otros formatos");
 }
 

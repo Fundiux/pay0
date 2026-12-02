@@ -508,6 +508,7 @@ const downloadDoc = async (doc: UploadRow) => {
         customDocumentTypeLabel: customLabel,
         file,
         onProgress: setPct,
+        onWarning: (warning) => alert(warning),
       });
     } catch (err: any) {
       console.error("Upload error", err);

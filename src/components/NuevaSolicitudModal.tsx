@@ -626,6 +626,7 @@ export default function NuevaSolicitudModal({ open, onClose, variant = "default"
       await uploadSolicitudDoc({
         solicitudId, documentType: sourceDocumentType, file: sourceFile,
         onProgress: setOrdenCompraUploadPct,
+        onWarning: (warning) => alert(warning),
       });
       // Finalize enqueues IQ; this does not wait for the IQ worker/HTTP response.
       onClose();

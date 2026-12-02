@@ -326,3 +326,19 @@ export async function applyOcUploadClassification(
   }
   return changed ? (await writeLightCopy(file, workbook, sheet, maxBytes)).attachment : file;
 }
+
+export type OrdenCompraUploadCopy = { file: File; fallbackReason?: string };
+
+// The light copy is an improvement, never a requirement: any failure keeps the original file so the OC is still registered.
+export async function prepareOrdenCompraForUpload(
+  file: File,
+  maxBytes: number,
+  classify: (lines: OcUploadLine[]) => Promise<OcUploadClassification[]>,
+): Promise<OrdenCompraUploadCopy> {
+  try {
+    const attachment = await prepareOrdenCompraAttachment(file, maxBytes);
+    return { file: await applyOcUploadClassification(attachment, maxBytes, classify) };
+  } catch (error) {
+    return { file, fallbackReason: error instanceof Error ? error.message : "No se pudo preparar la copia ligera de la OC." };
+  }
+}

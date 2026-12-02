@@ -5,7 +5,7 @@ import { ref, uploadBytesResumable, getDownloadURL } from "firebase/storage";
 import { functions, storage } from "@/lib/firebaseClient";
 import { MATERIALIDAD_CANONICAL_DOCUMENTS } from "@/canonicos/materialidad";
 
-import { applyOcUploadClassification, prepareOrdenCompraAttachment } from "@/lib/prepareOrdenCompraAttachment";
+import { prepareOrdenCompraForUpload, type OrdenCompraUploadCopy } from "@/lib/prepareOrdenCompraAttachment";
 
 export const MAX_SOLICITUD_DOCUMENT_SIZE_BYTES = 1024 * 1024;
 
@@ -37,7 +37,7 @@ type InitResp = {
 // Files stay in memory only; no business data or document is persisted locally.
 const checkpoints = new WeakMap<File, Map<string, { requestId: string; uploadId?: string; storagePath?: string; uploaded: boolean }>>();
 
-const preparedOrders = new WeakMap<File, Map<string, Promise<File>>>();
+const preparedOrders = new WeakMap<File, Map<string, Promise<OrdenCompraUploadCopy>>>();
 
 export async function uploadSolicitudDoc(opts: {
   solicitudId: string;
@@ -45,9 +45,12 @@ export async function uploadSolicitudDoc(opts: {
   customDocumentTypeLabel?: string;
   file: File;
   onProgress?: (pct: number) => void;
+  // Called when the light copy of an OC could not be prepared and the original file was uploaded instead.
+  onWarning?: (message: string) => void;
 }) {
-  const { solicitudId, documentType, customDocumentTypeLabel, onProgress } = opts;
+  const { solicitudId, documentType, customDocumentTypeLabel, onProgress, onWarning } = opts;
   let file = opts.file;
+  let lightCopyWarning = "";
   if (documentType === "ORDEN_COMPRA") {
     let bySolicitud = preparedOrders.get(file);
     if (!bySolicitud) {
@@ -61,18 +64,20 @@ export async function uploadSolicitudDoc(opts: {
         { solicitudId: string; lines: { productCode: string; unit: string; description: string }[] },
         { lines: { line: number; productCode?: string; unitCode?: string; method?: string }[] }
       >(functions, CALLABLES.classifySolicitudOcForUpload);
-      prepared = prepareOrdenCompraAttachment(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES)
-        .then(attachment => applyOcUploadClassification(attachment, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, async (lines) => {
-          const response = await classify({ solicitudId, lines });
-          return response.data.lines;
-        }))
-        .catch(error => {
-          orders.delete(solicitudId);
-          throw error;
-        });
+      // The decision (light copy or original) is cached so a retry keeps the same file and upload identity.
+      prepared = prepareOrdenCompraForUpload(file, MAX_SOLICITUD_DOCUMENT_SIZE_BYTES, async (lines) => {
+        const response = await classify({ solicitudId, lines });
+        return response.data.lines;
+      });
       orders.set(solicitudId, prepared);
     }
-    file = await prepared;
+    const copy = await prepared;
+    file = copy.file;
+    if (copy.fallbackReason) {
+      lightCopyWarning = `No se pudo preparar la versión ligera de la OC; se subió el archivo original. Motivo: ${copy.fallbackReason}`;
+      console.warn("[PAY0_OC_LIGHT_COPY_FALLBACK]", { solicitudId, fileName: opts.file.name, reason: copy.fallbackReason });
+      onWarning?.(lightCopyWarning);
+    }
   }
 
   if (file.size > MAX_SOLICITUD_DOCUMENT_SIZE_BYTES) {
@@ -148,6 +153,7 @@ export async function uploadSolicitudDoc(opts: {
     uploadId,
     storagePath,
     downloadURL,
+    lightCopyWarning,
     ...(finalizeRes.data as any),
   };
 }

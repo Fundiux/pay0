@@ -518,6 +518,9 @@ export default function OrdenCompraMasivaModal(props: {
 
               file: row.file,
 
+              onWarning: (warning) => setMessage((current) => `${current ? current + " " : ""}${row.file?.name || ""}: ${warning}`),
+
+
             });
 
         
