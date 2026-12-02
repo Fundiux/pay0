@@ -121,6 +121,12 @@ function labelledValue(rows: string[][], labels: RegExp) {
   return "";
 }
 
+// An empty "Nota:" cell must not capture the next label of the totals block ("Subtotal:", "IVA:", ...).
+function noteValue(rows: string[][]) {
+  const note = labelledValue(rows, OC_NOTE_LABEL);
+  return /^(?:SUBTOTAL|TASA|IVA|TOTAL|DESCUENTO|RETENCION)(?: |$)/.test(normalizeOcLabel(note)) ? "" : note;
+}
+
 async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const recognition = recognizeOcFromRows(rows, "XLSX", {}, { preserveGridValues: true });
   const candidate = recognition.candidate;
@@ -170,7 +176,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
     A12: "No.", B12: "Unidad de Medida", D12: "Clave Productos y Servicios", G12: "No. de Identificación",
     H12: "Concepto", N12: "Cantidad", O12: "Tasa IVA", P12: "Precio Unitario", Q12: "Importe",
     [`A${subtotalRow}`]: "OBSERVACIONES",
-    [`A${ivaRow}`]: [candidate.number ? `OC ${candidate.number}` : "", labelledValue(rows, OC_NOTE_LABEL)].filter(Boolean).join("\n"),
+    [`A${ivaRow}`]: [candidate.number ? `OC ${candidate.number}` : "", noteValue(rows)].filter(Boolean).join("\n"),
     [`N${subtotalRow}`]: "Moneda", [`O${subtotalRow}`]: "Subtotal", [`Q${subtotalRow}`]: candidate.subtotal,
     [`N${ivaRow}`]: recognition.issues.includes("CURRENCY_ASSUMED_MXN") ? "" : candidate.currency,
     [`O${ivaRow}`]: "IVA", [`Q${ivaRow}`]: candidate.iva,

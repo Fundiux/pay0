@@ -50,6 +50,7 @@ async function main() {
     console.log(`PASS ${name}: ${result.total}`);
   }
 
+  { // bloque de la plantilla anterior (main), aislado para no chocar con el bloque de la copia ligera
   const municipal = new ExcelJS.Workbook();
   const municipalOrder = municipal.addWorksheet("Orden de Compra");
   for (const [address, value] of Object.entries({
@@ -73,6 +74,7 @@ async function main() {
   assert.equal(municipalParsed.conceptoPrincipal, "Mantenimiento");
   assert.equal(municipalParsed.total, 116);
   console.log("PASS orden municipal con celdas combinadas");
+  }
 
   const workbook = new ExcelJS.Workbook();
   const order = workbook.addWorksheet("Orden de Compra");
