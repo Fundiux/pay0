@@ -74,7 +74,8 @@ export async function uploadSolicitudDoc(opts: {
     const copy = await prepared;
     file = copy.file;
     if (copy.fallbackReason) {
-      lightCopyWarning = `No se pudo preparar la versión ligera de la OC; se subió el archivo original. Motivo: ${copy.fallbackReason}`;
+      // Clients never see the PAY0 brand: the reason is shown without it, the log keeps the original text.
+      lightCopyWarning = `No se pudo preparar la versión ligera de la OC; se subió el archivo original. Motivo: ${copy.fallbackReason.replace(/\bPAY0\b/g, "El sistema")}`;
       console.warn("[PAY0_OC_LIGHT_COPY_FALLBACK]", { solicitudId, fileName: opts.file.name, reason: copy.fallbackReason });
       onWarning?.(lightCopyWarning);
     }
