@@ -1008,6 +1008,10 @@
     {
       "commit": "1b1be817",
       "capability": "Fecha de emision manual (maximo 72 h) para CFDI de Trostre en produccion"
+    },
+    {
+      "commit": "e561bb2d",
+      "capability": "El automatico reintenta pagos importados de IQ detenidos de forma segura para enlazar su aplicacion"
     }
   ],
   "requiredText": [
