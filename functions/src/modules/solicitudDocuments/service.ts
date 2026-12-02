@@ -983,6 +983,7 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
         tx.set(solicitudRef, {
           ocCommercialMetadataUploadId: uploadId,
           ocCommercialItems: ocCommercialMetadata.items,
+          ocDate: ocCommercialMetadata.date || null,
           ocCommercialSubtotal: ocCommercialMetadata.subtotal,
           ocCommercialIva: ocCommercialMetadata.iva,
           ocCommercialTotal: ocCommercialMetadata.total,
@@ -1017,6 +1018,7 @@ if (storagePathIn && storagePathIn !== String(upload.storagePath || "")) {
           ocClientAddress: ocFiscalMetadata.clientAddress || null,
           ocDeliveryLocation: ocFiscalMetadata.deliveryLocation || null,
           ocItems: ocFiscalMetadata.items,
+          ocDate: ocFiscalMetadata.date || null,
           cfdiUse: ocFiscalMetadata.cfdiUse,
           regimenFiscalReceptor: ocFiscalMetadata.fiscalRegime,
           postalCode: ocFiscalMetadata.postalCode,

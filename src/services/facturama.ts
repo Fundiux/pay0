@@ -13,7 +13,7 @@ export type FacturamaDraftInput = {
 };
 export type FacturamaInvoice = FacturamaDraftInput & {
   id: string; status: string; subtotal: number; environment: string; createdAt?: any;
-  sourceSolicitudId?: string; sourceSolicitudFolio?: string; productionBlocked?: boolean;
+  sourceSolicitudId?: string; sourceSolicitudFolio?: string; ocDate?: string | null; productionBlocked?: boolean;
   uuid?: string; facturamaCfdiId?: string; lastError?: string;
   issuer?: { name?: string; rfc?: string };
   fiscalValidation?: { status?: string; reason?: string; productCode?: string; unitCode?: string; concepts?: Array<{ productCode?: string; unitCode?: string }> };

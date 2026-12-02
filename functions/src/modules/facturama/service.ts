@@ -206,6 +206,7 @@ export async function ensureAutomaticFacturamaDraftForSolicitud(input: {
     source: input.source,
     sourceSolicitudId: solicitudId,
     sourceSolicitudFolio: solicitud.folio || null,
+    ocDate: /^\d{4}-\d{2}-\d{2}$/.test(String(solicitud.ocDate || "")) ? solicitud.ocDate : null,
     sourceClienteId: clienteId,
     receiver,
     receiverDataComplete: complete,
