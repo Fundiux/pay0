@@ -829,6 +829,8 @@ test('Solicitud source finalization registers the original OC before enqueue, in
     '../../utils/logActivity': { logActivity: async () => {}, logActivityTx() {} },
     './domain': functionsRequire('./lib/modules/solicitudDocuments/domain.js'),
     './lifecycle': functionsRequire('./lib/modules/solicitudDocuments/lifecycle.js'),
+    './ocIqReview': functionsRequire('./lib/modules/solicitudDocuments/ocIqReview.js'),
+    '../facturama/companyCatalog': { classifyOcCompanySatLines: async () => ({ status: 'CLASSIFIED', lines: [] }) },
     '../iq/solicitudCreateQueueCallables': { enqueueIqCreationForSolicitud: async ({ solicitudId }) => {
       const docs = await db.collection('uploads').where('solicitudId', '==', solicitudId).where('active', '==', true).get();
       assert.equal(docs.size, 1); assert.equal(docs.docs[0].data().status, 'READY');
@@ -931,6 +933,8 @@ test('integrated Solicitud creation, source retries, Materialidad, immediate Tas
     '../../utils/boundedZip': boundedZip, 'firebase-functions/v2/https': https,
     '../../utils/logActivity': { logActivity: async () => {}, logActivityTx() {} },
     './domain': functionsRequire('./lib/modules/solicitudDocuments/domain.js'), './lifecycle': functionsRequire('./lib/modules/solicitudDocuments/lifecycle.js'),
+    './ocIqReview': functionsRequire('./lib/modules/solicitudDocuments/ocIqReview.js'),
+    '../facturama/companyCatalog': { classifyOcCompanySatLines: async () => ({ status: 'CLASSIFIED', lines: [] }) },
     '../iq/solicitudCreateQueueCallables': queueHandlers,
     '../materiality/service': { linkSolicitudToMaterialityOperationCore: async request => { if (failProjection) throw Error('controlled projection failure'); return materiality.linkSolicitudToMaterialityOperationCore(request); } },
     '../facturama/service': { ensureAutomaticFacturamaDraftForSolicitud: async () => { facturamaCalls++; } },
@@ -1176,16 +1180,36 @@ test('deletion fails closed for applications, financial links, IQ folios, uncert
 });
 
 test('canonical deletion and the actual worker claim serialize: either delete wins with zero POST, or deletion is blocked', async () => {
- const {markJobProcessing}=extract(['markJobProcessing'],{db,FieldValue,cleanUpper:x=>String(x||'').toUpperCase()},'functions/src/modules/iq/solicitudCreateQueueCallables.ts');
+ const {requiresOcIqReview,orderUploadDocId}=functionsRequire('./lib/modules/solicitudDocuments/ocIqReview.js');
+ const {markJobProcessing}=extract(['markJobProcessing','isActiveUpload','asRecord'],{db,FieldValue,requiresOcIqReview,orderUploadDocId,cleanUpper:x=>String(x||'').toUpperCase()},'functions/src/modules/iq/solicitudCreateQueueCallables.ts');
  for(let i=0;i<5;i++) {
   const id=`delete-race-${i}`,req=await seedDeletion(id),ref=db.doc(`iqCreateJobs/${id}`);
-  await ref.set({rootId:'delete-root',solicitudId:id,status:'QUEUED',attemptCount:0});
+  const orderUploadId=`${id}-order`;
+  await db.doc(`uploads/${orderUploadId}`).set({rootId:'delete-root',solicitudId:id,active:true,status:'READY'});
+  await ref.set({rootId:'delete-root',solicitudId:id,status:'QUEUED',attemptCount:0,orderUploadId});
   let posts=0;
-  const [removed,worker]=await Promise.allSettled([deletion()(req),(async()=>{const claim=await markJobProcessing({ref,solicitudId:id});if(claim!==null)posts++;return claim;})()]);
+  const [removed,worker]=await Promise.allSettled([deletion()(req),(async()=>{const claim=await markJobProcessing({ref,solicitudId:id,orderUploadId});if(claim!==null)posts++;return claim;})()]);
   if(removed.status==='fulfilled'){assert.equal(posts,0);assert.equal(worker.value,null);}else{assert.equal(posts,1);assert.equal((await db.doc(`solicitudes/${id}`).get()).get('isDeleted'),false);}
  }
 });
 
+
+test('a queue job without an order upload id or with an inactive order is not claimed and never throws', async () => {
+ const {requiresOcIqReview,orderUploadDocId}=functionsRequire('./lib/modules/solicitudDocuments/ocIqReview.js');
+ const {markJobProcessing}=extract(['markJobProcessing','isActiveUpload','asRecord'],{db,FieldValue,requiresOcIqReview,orderUploadDocId,cleanUpper:x=>String(x||'').toUpperCase()},'functions/src/modules/iq/solicitudCreateQueueCallables.ts');
+ const req=await seedDeletion('no-order');
+ const ref=db.doc('iqCreateJobs/no-order');
+ await ref.set({rootId:'delete-root',solicitudId:'no-order',status:'QUEUED',attemptCount:0});
+ assert.equal(await markJobProcessing({ref,solicitudId:'no-order'}),null,'missing order upload id');
+ assert.equal(await markJobProcessing({ref,solicitudId:'no-order',orderUploadId:'a/b'}),null,'unusable order upload id');
+ await db.doc('uploads/no-order-inactive').set({active:false,status:'INACTIVE'});
+ await ref.update({orderUploadId:'no-order-inactive'});
+ assert.equal(await markJobProcessing({ref,solicitudId:'no-order',orderUploadId:'no-order-inactive'}),null,'inactive order');
+ await db.doc('uploads/no-order-active').set({active:true,status:'READY'});
+ await ref.update({orderUploadId:'no-order-active'});
+ assert.notEqual(await markJobProcessing({ref,solicitudId:'no-order',orderUploadId:'no-order-active'}),null,'active order is claimed');
+ void req;
+});
 
 test('deleted source cannot revive Materialidad or a Facturama draft', async () => {
  const req=await seedDeletion('deleted-projections');

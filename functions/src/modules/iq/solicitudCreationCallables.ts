@@ -1,4 +1,4 @@
-import { OC_IQ_REVIEW_MESSAGE, requiresOcIqReview } from "../solicitudDocuments/ocIqReview";
+import { OC_IQ_NO_ACTIVE_ORDER_MESSAGE, OC_IQ_REVIEW_MESSAGE, orderUploadDocId, requiresOcIqReview } from "../solicitudDocuments/ocIqReview";
 import { authorizeDeferredIntent } from "../../utils/authorizeDeferredIntent";
 import { DEFAULT_IQ_ERP_URL } from "./config";
 import { requireIqAssociatedName } from "./associatedName";
@@ -368,7 +368,9 @@ async function reserveIqCreation(input: {
     }
 
     const currentSolicitud = asRecord(currentSolicitudSnap.data());
-    const order = await tx.get(db.collection("uploads").doc(input.orderUploadId));
+    const orderId = orderUploadDocId(input.orderUploadId);
+    if (!orderId) throw new HttpsError("failed-precondition", OC_IQ_NO_ACTIVE_ORDER_MESSAGE);
+    const order = await tx.get(db.collection("uploads").doc(orderId));
     if (requiresOcIqReview(currentSolicitud) || order.get("active") !== true) {
       throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
     }
@@ -1598,7 +1600,9 @@ export const createSolicitudIq = onCall(
         authorizeBeforePost: async () => {
           const current = (await solicitudRef.get()).data();
           if (!current || current.rootId !== auth.rootId) throw new HttpsError("permission-denied", "AUTH_SCOPE_CHANGED");
-          const order = await db.collection("uploads").doc(orderUploadId).get();
+          const orderId = orderUploadDocId(orderUploadId);
+          if (!orderId) throw new HttpsError("failed-precondition", OC_IQ_NO_ACTIVE_ORDER_MESSAGE);
+          const order = await db.collection("uploads").doc(orderId).get();
           if (requiresOcIqReview(current) || order.get("active") !== true) {
             throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
           }

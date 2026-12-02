@@ -1,4 +1,4 @@
-import { OC_IQ_REVIEW_MESSAGE, requiresOcIqReview } from "../solicitudDocuments/ocIqReview";
+import { OC_IQ_NO_ACTIVE_ORDER_MESSAGE, OC_IQ_REVIEW_MESSAGE, orderUploadDocId, requiresOcIqReview } from "../solicitudDocuments/ocIqReview";
 import { withInheritedAuthority } from "../users/inheritedAuthority";
 import { authorizeDeferredIntent } from "../../utils/authorizeDeferredIntent";
 import { assertAuthorized } from "../../utils/authGuard";
@@ -1065,10 +1065,12 @@ async function reserveQueuedJob(input: {
   const batchRef = db.collection("iqCreateBatches").doc(batchId);
 
   return db.runTransaction(async (tx: Transaction) => {
+    const orderId = orderUploadDocId(input.prepared.orderUploadId);
+    if (!orderId) throw new HttpsError("failed-precondition", OC_IQ_NO_ACTIVE_ORDER_MESSAGE);
     const [solicitudSnap, jobSnap, uploadSnap] = await Promise.all([
       tx.get(solicitudRef),
       tx.get(jobRef),
-      tx.get(db.collection("uploads").doc(input.prepared.orderUploadId)),
+      tx.get(db.collection("uploads").doc(orderId)),
     ]);
 
     if (!solicitudSnap.exists) {
@@ -1577,8 +1579,10 @@ async function markJobProcessing(job: IqCreateJob): Promise<number | null> {
     const source = await tx.get(db.collection("solicitudes").doc(job.solicitudId));
     if (!source.exists || source.get("isDeleted") || source.get("deletedAt") || ["ELIMINADA","ELIMINADO"].includes(cleanUpper(source.get("status")))) return null;
     if (!current.exists || !["QUEUED", "FAILED_RETRYABLE"].includes(cleanUpper(current.get("status")))) return null;
-    if (requiresOcIqReview(asRecord(source.data())) || current.get("orderUploadId") !== job.orderUploadId) return null;
-    const upload = asRecord((await tx.get(db.collection("uploads").doc(job.orderUploadId))).data());
+    // A job without a usable order upload id is treated as having no active order: it is not claimed.
+    const orderId = orderUploadDocId(job.orderUploadId);
+    if (!orderId || requiresOcIqReview(asRecord(source.data())) || current.get("orderUploadId") !== job.orderUploadId) return null;
+    const upload = asRecord((await tx.get(db.collection("uploads").doc(orderId))).data());
     if (!isActiveUpload(upload)) return null;
     const attemptCount = (Number(current.get("attemptCount")) || 0) + 1;
     tx.set(job.ref, {
@@ -2050,7 +2054,9 @@ async function processProfileJobs(profileId: string, initialJobs: IqCreateJob[],
         authorizeBeforePost: async key => {
           const { job } = jobByKey.get(key)!;
           await authorizeSolicitudJob(job);
-          const [source, upload] = await db.getAll(db.doc(`solicitudes/${job.solicitudId}`), db.doc(`uploads/${job.orderUploadId}`));
+          const orderId = orderUploadDocId(job.orderUploadId);
+          if (!orderId) throw new HttpsError("failed-precondition", OC_IQ_NO_ACTIVE_ORDER_MESSAGE);
+          const [source, upload] = await db.getAll(db.doc(`solicitudes/${job.solicitudId}`), db.doc(`uploads/${orderId}`));
           if (requiresOcIqReview(asRecord(source.data())) || !isActiveUpload(asRecord(upload.data()))) {
             throw new HttpsError("failed-precondition", OC_IQ_REVIEW_MESSAGE);
           }

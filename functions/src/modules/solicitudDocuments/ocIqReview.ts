@@ -1,5 +1,13 @@
 type OcReviewSignal = { uploadId?: string; status?: string };
 
+export const OC_IQ_NO_ACTIVE_ORDER_MESSAGE = "La solicitud no tiene una orden de compra activa registrada. Vuelve a cargar la orden de compra en el mismo folio.";
+
+/** Firestore document id of an order upload, or "" when the id is missing or unusable. */
+export function orderUploadDocId(value: unknown): string {
+  const id = String(value ?? "").trim();
+  return id && !id.includes("/") ? id : "";
+}
+
 export const OC_IQ_REVIEW_MESSAGE = "Orden de compra en revisión. Corrige y vuelve a cargar el Excel en el mismo folio.";
 
 /**
