@@ -122,6 +122,14 @@ async function changeClient(name, patch) {
   assert.equal((await beneficiariesOf('a')).length, before, 'still active with the first account');
   await accounts.deactivatePersonalCommissionAccount.run({ auth, data: { accountId: first.accountId } });
   assert.equal((await beneficiariesOf('a')).length, before - 1, 'off when no account is left');
+  // Another account of the same person after everything was switched off: the card is visible again with its original folio.
+  const third = clabeOf('03058090004908408');
+  await accounts.createPersonalCommissionAccount.run({ auth, data: { ...input, beneficiaryName: 'EUNICE CALDERON', instrumentNumber: third } });
+  const back = await beneficiariesOf('a');
+  assert.equal(back.length, before, 'the card is active again');
+  const revived = (await methods()).find(row => row.clientId === id('a') && row.clabe === third);
+  assert.equal(revived.active, true);
+  assert.equal(back.find(doc => doc.id === revived.beneficiaryId).data().beneficiaryFolio, 'B1C1U1', 'with its original folio');
 
   console.log('PASS internal beneficiaries emulator');
   process.exit(0);

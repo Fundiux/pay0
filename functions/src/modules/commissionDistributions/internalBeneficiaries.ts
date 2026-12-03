@@ -71,7 +71,8 @@ async function enableInClient(account: Account, clientId: string, owner: Record<
     const beneficiaryFolio = sequence ? buildCanonicalFolio("B", sequence.sequenceNumber, [{ label: "C", value: clientNumber }, { label: "U", value: userNumber }]) : text(beneficiarySnap.data()?.beneficiaryFolio);
     const beneficiaryNumber = sequence ? sequence.sequenceNumber : Number(beneficiarySnap.data()?.beneficiaryNumber || 0);
     const common = { rootId, adminId, operadorId, actorUid: ownerUid, createdBy: ownerUid, updatedBy: ownerUid, accessSource: "INTERNAL_ACCOUNT", clientId, clienteId: clientId, ...marks, active: true };
-    if (beneficiarySnap.exists) tx.update(beneficiaryRef, { methodCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
+    // A card switched off when its last account went away comes back with its own folio instead of hiding the new account.
+    if (beneficiarySnap.exists) tx.update(beneficiaryRef, { methodCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp(), ...(beneficiarySnap.data()?.active === false ? { active: true } : {}) });
     if (sequence) {
       tx.create(beneficiaryRef, { ...common, nombre, nombreNormalizado: nombre, beneficiaryNumber, numeroBeneficiario: beneficiaryNumber, sequenceNumber: beneficiaryNumber,
         beneficiaryFolio, folio: beneficiaryFolio, sequenceScope: `beneficiaries:${rootId}:C${clientNumber}:U${userNumber}`, sequenceCounterPath: sequence.counterPath,
