@@ -12,6 +12,7 @@ import { buildCanonicalFolio, nextSequenceTx } from "../sequences/service";
 import { isMergedClient } from "../clients/mergeDomain";
 import { logActivityTx } from "../../utils/logActivity";
 import { decryptCommissionInstrument } from "./instrumentEncryption";
+import { beneficiaryNameKey, pickTargetBeneficiary } from "../beneficiaries/beneficiaryGrouping";
 import { clientBelongsToUser, internalMethodId, internalMethodTipo, CLIENT_OWNER_FIELDS } from "./internalBeneficiaryDomain";
 
 if (!admin.apps.length) admin.initializeApp();
@@ -55,9 +56,14 @@ async function enableInClient(account: Account, clientId: string, owner: Record<
     const clientNumber = Number(client.clientNumber ?? client.numeroCliente ?? client.sequenceNumber ?? 0);
     const userNumber = Number(owner.userNumber ?? owner.numeroUsuario ?? owner.sequenceNumber ?? 0);
     if (!(clientNumber > 0) || !(userNumber > 0)) return "NO_CLIENT_NUMBER";
-    const beneficiaryRef = db.doc(`clientBeneficiaries/cbi_${sha1(`${clientId}|${account.id}`)}`);
-    const beneficiarySnap = await tx.get(beneficiaryRef);
     const nombre = text(account.data.beneficiaryName).replace(/\s+/g, " ").toUpperCase();
+    // One person in one client is one beneficiary: the account joins the client's beneficiary with that name (the oldest one),
+    // and only when there is none a new one is made, with an id from client and name so two captures at once converge.
+    const sameClient = await tx.get(db.collection("clientBeneficiaries").where("clientId", "==", clientId));
+    const reusable = pickTargetBeneficiary(sameClient.docs.filter(doc => doc.data().active !== false && beneficiaryNameKey(doc.data().nombre) === beneficiaryNameKey(nombre))
+      .map(doc => ({ id: doc.id, clientId, nombre: text(doc.data().nombre), number: Number(doc.data().beneficiaryNumber ?? doc.data().sequenceNumber ?? 0), createdMs: doc.data().createdAt?.toMillis?.() ?? 0 })));
+    const beneficiaryRef = db.doc(`clientBeneficiaries/${reusable ? reusable.id : `cbi_${sha1(`${clientId}|${beneficiaryNameKey(nombre)}`)}`}`);
+    const beneficiarySnap = await tx.get(beneficiaryRef);
     const adminId = text(client.adminId) || ownerUid;
     const operadorId = text(client.operadorId || client.managedByUserId) || null;
     const username = text(owner.username || owner.displayName || owner.email || ownerUid);
@@ -65,6 +71,7 @@ async function enableInClient(account: Account, clientId: string, owner: Record<
     const beneficiaryFolio = sequence ? buildCanonicalFolio("B", sequence.sequenceNumber, [{ label: "C", value: clientNumber }, { label: "U", value: userNumber }]) : text(beneficiarySnap.data()?.beneficiaryFolio);
     const beneficiaryNumber = sequence ? sequence.sequenceNumber : Number(beneficiarySnap.data()?.beneficiaryNumber || 0);
     const common = { rootId, adminId, operadorId, actorUid: ownerUid, createdBy: ownerUid, updatedBy: ownerUid, accessSource: "INTERNAL_ACCOUNT", clientId, clienteId: clientId, ...marks, active: true };
+    if (beneficiarySnap.exists) tx.update(beneficiaryRef, { methodCount: FieldValue.increment(1), updatedAt: FieldValue.serverTimestamp() });
     if (sequence) {
       tx.create(beneficiaryRef, { ...common, nombre, nombreNormalizado: nombre, beneficiaryNumber, numeroBeneficiario: beneficiaryNumber, sequenceNumber: beneficiaryNumber,
         beneficiaryFolio, folio: beneficiaryFolio, sequenceScope: `beneficiaries:${rootId}:C${clientNumber}:U${userNumber}`, sequenceCounterPath: sequence.counterPath,
@@ -93,7 +100,9 @@ async function disableCopies(copies: FirebaseFirestore.QueryDocumentSnapshot[]) 
     if (copy.data().accessSource !== "INTERNAL_ACCOUNT" || copy.data().active === false) continue;
     const batch = db.batch();
     batch.update(copy.ref, { active: false, internalDisabled: true, updatedAt: FieldValue.serverTimestamp() });
-    batch.set(db.doc(`clientBeneficiaries/${text(copy.data().beneficiaryId)}`), { active: false, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    // The beneficiary may hold other accounts of the same person: it is only switched off when none is left active.
+    const siblings = (await db.collection("clientBeneficiaryMethods").where("beneficiaryId", "==", text(copy.data().beneficiaryId)).get()).docs;
+    if (!siblings.some(item => item.id !== copy.id && item.data().active !== false)) batch.set(db.doc(`clientBeneficiaries/${text(copy.data().beneficiaryId)}`), { active: false, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     await batch.commit();
   }
 }

@@ -96,6 +96,33 @@ async function changeClient(name, patch) {
   assert.equal(shown.accounts[0].instrumentNumber, amex);
   await assert.rejects(accounts.createPersonalCommissionAccount.run({ auth, data: { beneficiaryName: 'CORTA', methodTipo: 'TDC', bankName: 'BBVA MEXICO', bankCode: '012', instrumentType: 'CARD', instrumentNumber: amex } }));
 
+  // One person in one client is one beneficiary: a second account of the same name (other accents, case) joins it.
+  const clabeOf = first17 => { const w = [3, 7, 1]; const sum = [...first17].reduce((t, d, i) => t + ((Number(d) * w[i % 3]) % 10), 0); return first17 + String((10 - (sum % 10)) % 10); };
+  const second = clabeOf('03058090004908407');
+  const beneficiariesOf = async client => (await db.collection('clientBeneficiaries').where('clientId', '==', id(client)).where('active', '==', true).get()).docs;
+  const before = (await beneficiariesOf('a')).length;
+  const two = await accounts.createPersonalCommissionAccount.run({ auth, data: { ...input, beneficiaryName: 'Eunice Calderón', instrumentNumber: second } });
+  const aRows = (await methods()).filter(row => row.clientId === id('a') && row.internalAccount === true && row.active !== false && ['EUNICE CALDERON', 'EUNICE CALDERÓN'].includes((row.beneficiaryName || 'EUNICE CALDERON')) );
+  const mine = (await methods()).filter(row => row.clientId === id('a') && (row.clabe === clabe || row.clabe === second));
+  assert.equal(mine.length, 2, 'both accounts are methods of client a');
+  assert.equal(new Set(mine.map(row => row.beneficiaryId)).size, 1, 'one beneficiary for both accounts');
+  assert.equal((await beneficiariesOf('a')).length, before, 'no new beneficiary card');
+  assert.equal(mine[0].beneficiaryFolio, 'B1C1U1');
+  assert.equal(aRows.length >= 1, true);
+  // The client already had a beneficiary with that name: the account joins it and no cbi_ beneficiary is created.
+  await client('same', { adminId: me, clientNumber: 7 });
+  await db.doc(`clientBeneficiaries/${id('same-b')}`).set({ rootId, clientId: id('same'), active: true, nombre: 'eunice calderón', beneficiaryNumber: 9, beneficiaryFolio: 'B9C7U1' });
+  const sameData = (await db.doc(`clients/${id('same')}`).get()).data();
+  await syncInternalBeneficiariesOnClient.run({ params: { clientId: id('same') }, data: { after: { exists: true, data: () => sameData } } });
+  const inSame = (await methods()).filter(row => row.clientId === id('same') && (row.clabe === clabe || row.clabe === second));
+  assert.ok(inSame.length >= 2 && inSame.every(row => row.beneficiaryId === id('same-b') && row.beneficiaryFolio === 'B9C7U1'), 'accounts join the existing beneficiary');
+  assert.equal((await beneficiariesOf('same')).filter(doc => doc.data().nombre.toUpperCase().startsWith('EUNICE')).length, 1);
+  // Turning one account off keeps the beneficiary while another account is active; turning both off switches it off.
+  await accounts.deactivatePersonalCommissionAccount.run({ auth, data: { accountId: two.accountId } });
+  assert.equal((await beneficiariesOf('a')).length, before, 'still active with the first account');
+  await accounts.deactivatePersonalCommissionAccount.run({ auth, data: { accountId: first.accountId } });
+  assert.equal((await beneficiariesOf('a')).length, before - 1, 'off when no account is left');
+
   console.log('PASS internal beneficiaries emulator');
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
