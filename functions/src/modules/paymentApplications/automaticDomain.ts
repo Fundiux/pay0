@@ -56,6 +56,17 @@ function previousMonth(month: string): string {
 /** An invoice from the month before the payment counts as "same period" when it was created at most this many days before it. */
 export const MONTH_BOUNDARY_DAYS = 5;
 
+/**
+ * Earliest invoice creation the exact-amount rule can accept for this payment (start of the previous month, minus a day for
+ * time zones). It bounds the scan of a client with more invoices than AUTOMATIC_CANDIDATE_LIMIT.
+ */
+export function periodScanStart(pago: Row): Date | null {
+  const month = paymentMonth(pago);
+  if (!month) return null;
+  const [year, number] = previousMonth(month).split("-").map(Number);
+  return new Date(Date.UTC(year, number - 1, 1) - 86_400_000);
+}
+
 export function automaticPaymentSourceDigest(pago: Row): string {
   return hash([pago.rootId, pago.clienteId, pago.companyId, pago.createdBy,
     pago.automaticApplicationEligible, pago.automaticApplicationRevision, pago.status,
@@ -141,12 +152,12 @@ export type AutomaticPaymentDecision = {
  * reference names (the client has more than AUTOMATIC_CANDIDATE_LIMIT), so an
  * unmatched pago cannot fall back to amount and stays CANDIDATE_LIMIT.
  */
-export function decideAutomaticPayment(pagoId: string, pago: Row, candidates: Row[], options: { folioLookup?: boolean } = {}): AutomaticPaymentDecision {
+export function decideAutomaticPayment(pagoId: string, pago: Row, candidates: Row[], options: { folioLookup?: boolean; periodScan?: boolean } = {}): AutomaticPaymentDecision {
   const sourceDigest = automaticPaymentSourceDigest(pago);
   const result = (status: AutomaticPaymentDecision["status"], reason: string, matchedCount = 0, batch: NormalizedPaymentApplicationBatch | null = null): AutomaticPaymentDecision =>
     ({ status, reason, sourceDigest, matchedCount, batch });
   if (!isAutomaticPaymentReady(pago)) return result("WAITING", "PAYMENT_NOT_READY");
-  if (!options.folioLookup && candidates.length > AUTOMATIC_CANDIDATE_LIMIT) return result("REQUIRES_REVIEW", "CANDIDATE_LIMIT");
+  if (!options.folioLookup && !options.periodScan && candidates.length > AUTOMATIC_CANDIDATE_LIMIT) return result("REQUIRES_REVIEW", "CANDIDATE_LIMIT");
   const reference = [pago.referencia, pago.concepto].map(upper).filter(Boolean).join(" ");
   const currency = upper(pago.moneda);
   if (!currency) return result("REQUIRES_REVIEW", "MISSING_CURRENCY");
@@ -168,7 +179,7 @@ export function decideAutomaticPayment(pagoId: string, pago: Row, candidates: Ro
     matches = byFolio;
   }
   if (!matches.length && options.folioLookup) return result("REQUIRES_REVIEW", "CANDIDATE_LIMIT");
-  if (!matches.length) return decideByExactAmount(pagoId, pago, sameOwner, currency, reference ? "NO_EXACT_INVOICE_REFERENCE" : "MISSING_INVOICE_REFERENCE", result);
+  if (!matches.length) return decideByExactAmount(pagoId, pago, sameOwner, currency, reference ? "NO_EXACT_INVOICE_REFERENCE" : "MISSING_INVOICE_REFERENCE", result, options.periodScan ? 0 : AMOUNT_TOLERANCE_CENTS);
   const fiscalBlock = matches.map(invoiceFiscalBlockReason).find(Boolean);
   if (fiscalBlock) return result("REQUIRES_REVIEW", fiscalBlock, matches.length);
   // An exact reference to a closed/foreign-currency invoice is a conflict,
@@ -198,7 +209,7 @@ type DecisionResult = (status: AutomaticPaymentDecision["status"], reason: strin
 // most one cent (owner, 2026-11-09). A payment that says only "pago" must never
 // land on an old PPD invoice, so earlier months go to review. Any second
 // candidate, even one excluded for its fiscal source, stops it.
-function decideByExactAmount(pagoId: string, pago: Row, sameOwner: Row[], currency: string, noMatchReason: string, result: DecisionResult): AutomaticPaymentDecision {
+function decideByExactAmount(pagoId: string, pago: Row, sameOwner: Row[], currency: string, noMatchReason: string, result: DecisionResult, toleranceCents = AMOUNT_TOLERANCE_CENTS): AutomaticPaymentDecision {
   const month = paymentMonth(pago), available = cents(getPagoCoverageState(pago).available);
   if (!month) return result("REQUIRES_REVIEW", noMatchReason);
   const boundaryStart = paymentWallClock(pago) - MONTH_BOUNDARY_DAYS * 86_400_000, paidAt = paymentWallClock(pago), before = previousMonth(month);
@@ -210,7 +221,7 @@ function decideByExactAmount(pagoId: string, pago: Row, sameOwner: Row[], curren
     return invoiceMonth === before && Number.isFinite(created) && Number.isFinite(paidAt) && created >= boundaryStart && created <= paidAt;
   };
   const matches = sameOwner.filter(row => inPeriod(row) && invoiceCurrency(row) === currency &&
-    Math.abs(cents(getSolicitudCoverageState(row).pending) - available) <= AMOUNT_TOLERANCE_CENTS &&
+    Math.abs(cents(getSolicitudCoverageState(row).pending) - available) <= toleranceCents &&
     !["RECHAZADA", "CANCELADA", "ELIMINADA", "COMPLETADA"].includes(normalizeSolicitudBackendStatus(row.status)));
   if (!matches.length) return result("REQUIRES_REVIEW", noMatchReason);
   if (matches.length > 1) return result("REQUIRES_REVIEW", "AMOUNT_MATCHES_MULTIPLE_INVOICES", matches.length);
