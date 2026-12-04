@@ -278,20 +278,22 @@ function itemsFromGrid(rows: string[][], header: Header, preserveGridValues = fa
     if (OC_NOTE_LABEL.test(normalizeOcLabel(quantityRaw)) && !unitPriceRaw && !amountRaw) continue;
     const amount = parseLocaleAmount(amountRaw);
     const unitPrice = parseLocaleAmount(unitPriceRaw);
-    // A preformatted Excel item row may contain cached zero formulas even
-    // when no item was entered. Do not infer quantity 1 from those zeroes.
-    // Keep every row with a description, identifier or nonzero/invalid price.
+    const code = get("code");
+    const unitRaw = get("unit");
+    const identifier = cellText(row[identifierColumn]);
+    // Preformatted Excel rows often contain cached zero formulas even when
+    // there is no actual item. Only ignore rows with no identity/description
+    // and no nonzero quantity or prices. Invalid text or a real amount must
+    // still reach validation.
     const emptyOrZero = (raw: string, value: number | null) => !raw || value === 0;
-    if (!description && !get("code") && !get("unit") && !cellText(row[identifierColumn]) &&
+    if (!description && !code && !unitRaw && !identifier &&
         emptyOrZero(quantityRaw, parseLocaleAmount(quantityRaw)) &&
         emptyOrZero(unitPriceRaw, unitPrice) && emptyOrZero(amountRaw, amount)) continue;
     const quantity = quantityRaw ? parseLocaleAmount(quantityRaw) : (amount !== null || unitPrice !== null ? 1 : null);
     // A row is a line only when it carries a description and some pricing.
     if (!description && amount === null && unitPrice === null) continue;
-    if (!description && !(quantity && quantity > 0)) continue;
+    if (!description && !(quantity && quantity > 0) && !code && !unitRaw && !identifier && !amountRaw && !unitPriceRaw && !quantityRaw) continue;
     if (description && amount === null && unitPrice === null && !(quantity && quantity > 0)) continue;
-    const code = get("code");
-    const unitRaw = get("unit");
     const item = { quantity: quantity ?? 0, description, unitPrice, amount };
     if (preserveGridValues) {
       if ((amountRaw && amount === null) || (unitPriceRaw && unitPrice === null) ||

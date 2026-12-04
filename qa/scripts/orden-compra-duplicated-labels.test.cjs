@@ -154,7 +154,7 @@ async function main() {
   assert.equal(compactSheet.getCell("C9").dataValidation, undefined);
   assert.deepEqual(compactSheet.getCell("N9").dataValidation.formulae, ['"PUE,PPD"']);
   assert.equal(compactSheet.getCell("H14").value, "Segunda partida de prueba");
-  assert.equal(compactSheet.getCell("Q14").value, 18);
+  assert.equal(compactSheet.getCell("Q14").result, 18);
   const [converted] = await parseOrdenCompraWorkbookFile(attachment);
   assert.deepEqual(converted, parsed);
 
@@ -194,10 +194,11 @@ async function main() {
 
     const output = new ExcelJS.Workbook();
     await output.xlsx.load(await attachment.arrayBuffer());
-    assert.deepEqual(output.worksheets.map((sheet) => sheet.name), [sheetName]);
+    assert.deepEqual(output.worksheets.map((sheet) => sheet.name), ["Orden de Compra"]);
+    assert.equal(sheetName, index === 0 ? "Anterior" : "Otra distribución");
     const [onlySheet] = output.worksheets;
     assert.equal(onlySheet.getCell("H12").value, "Concepto");
-    assert.equal(onlySheet.getCell("Q13").value, 100);
+    assert.equal(onlySheet.getCell("Q13").result, 100);
     assert.equal(onlySheet.getCell("D13").value ?? "", index === 0 ? "72101500" : "");
     if (index === 1) {
       assert.equal(onlySheet.getCell("H13").value, "Revisión general\nDetalle");

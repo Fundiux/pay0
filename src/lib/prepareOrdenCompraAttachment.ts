@@ -1,4 +1,5 @@
 import type { DataValidation, Workbook, Worksheet } from "exceljs";
+import { applyCanonicalIqFormat, iqSubtotalRow, iqVisualSignature, IQ_CANONICAL_SHEET } from "./iqCanonicalOcFormat";
 import { isNewIqOrdenCompraLayout, parseOrdenCompraFile, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
 import { normalizeOrdenCompraSheetKey } from "./ordenCompraTotalResolver";
 import { loadSpreadsheetWorkbook, readSpreadsheetWorksheet } from "./spreadsheetReader";
@@ -10,7 +11,9 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 function cellContents(sheet: Worksheet) {
   const cells: unknown[][] = [];
   sheet.eachRow((row) => row.eachCell((cell) => {
-    cells.push([cell.address, cell.value, cell.numFmt, cell.note]);
+    // ExcelJS removes redundant escapes from numeric formats on XLSX reload.
+    const numFmt = (cell.numFmt || "General").replace(/\\([()])/g, "$1");
+    cells.push([cell.address, cell.value, numFmt, cell.note]);
   }));
   return JSON.stringify(cells);
 }
@@ -114,7 +117,8 @@ function labelledValue(rows: string[][], labels: RegExp) {
       const [label, inline] = cell.split(/:(.*)/s);
       if (labels.test(normalizeOcLabel(label))) {
         const value = inline?.trim() || row.slice(index + 1).find((entry) => entry?.trim())?.trim();
-        if (value) return value;
+        // A missing value must not consume the adjacent field's label.
+        if (value && !/^(?:NUMERO (?:INTERIOR|EXTERIOR)|NUM (?:INT|EXT)|CIUDAD|LOCALIDAD|MUNICIPIO(?: DELEGACION)?|ESTADO|COLONIA|C P|CP|CODIGO POSTAL|REGIMEN FISCAL|USO (?:DEL? )?CFDI|METODO DE PAGO|FORMA DE PAGO|RFC|R F C|RAZON SOCIAL|FECHA|SUBTOTAL|TASA|IVA|TOTAL|MONEDA)$/.test(normalizeOcLabel(value))) return value;
       }
     }
   }
@@ -143,11 +147,22 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sheetName);
   const firstItem = 13;
-  const subtotalRow = Math.max(26, firstItem + candidate.items.length + 1);
+  const subtotalRow = iqSubtotalRow(candidate.items.length);
   const ivaRow = subtotalRow + 1;
   const totalRow = subtotalRow + 2;
-  const providerRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
-  const explicitClientRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:CLIENTE|RECEPTOR|COMPRADOR)$|^CUSTOMER (?:RFC|TAX ID)$/);
+  // Shifted IQ sheets still have recognizable provider/client section markers.
+  // Limit metadata searches to the appropriate section when both are present.
+  const marker = (row: string[] | undefined, name: string) => {
+    const populated = (row || []).filter(value => value?.trim());
+    return populated.length === 1 && normalizeOcLabel(populated[0]).replace(/\s/g, "") === name;
+  };
+  const supplierMarker = rows.findIndex(row => marker(row, "PROVEEDOR"));
+  const customerMarker = rows.findIndex((row, index) => index > supplierMarker && marker(row, "CLIENTE"));
+  const sectioned = supplierMarker >= 0 && customerMarker > supplierMarker;
+  const supplierRows = sectioned ? rows.slice(supplierMarker + 1, customerMarker) : rows;
+  const customerRows = sectioned ? rows.slice(customerMarker + 1) : rows;
+  const providerRfc = (sectioned ? labelledValue(supplierRows, /^(?:RFC|R F C)$/) : "") || labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
+  const explicitClientRfc = (sectioned ? labelledValue(customerRows, /^(?:RFC|R F C)$/) : "") || labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:CLIENTE|RECEPTOR|COMPRADOR)$|^CUSTOMER (?:RFC|TAX ID)$/);
   const clientRfc = explicitClientRfc || (candidate.rfcs.length === 1 && candidate.clientRfc !== providerRfc ? candidate.clientRfc : "");
 
   for (const range of [
@@ -159,17 +174,18 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
 
   const cells = {
     A1: "ORDEN DE COMPRA", A3: "P R O V E E D O R :", A4: "Razón Social",
-    C4: labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/),
+    C4: (sectioned ? labelledValue(supplierRows, /^RAZON SOCIAL$/) : "") || labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/) || labelledValue(rows, /^P R O V E E D O R$/),
     P4: "Fecha", Q4: candidate.date,
     A6: "C L I E N T E :", A7: "Razón Social",
-    C7: labelledValue(rows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(rows, /^RAZON SOCIAL$/) || candidate.clientName,
+    C7: labelledValue(customerRows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(customerRows, /^RAZON SOCIAL$/) || candidate.clientName,
     J7: "R.F.C.", K7: clientRfc,
     M7: "Régimen Fiscal", N7: labelledValue(rows, /^(?:REGIMEN FISCAL(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?|TAX REGIME)$/),
     A8: "Calle", C8: labelledValue(rows, /^(?:CALLE|DOMICILIO|DIRECCION) (?:DEL )?(?:CLIENTE|RECEPTOR)$|^(?:CALLE|BILLING ADDRESS)$/),
     I8: "Núm. Ext.", J8: labelledValue(rows, /^(?:NUMERO|NUM|NO) (?:EXTERIOR|EXT)$/),
+    K8: "Núm. int.", L8: labelledValue(rows, /^(?:NUMERO|NUM|NO) (?:INTERIOR|INT)$/),
     M8: "Uso del CFDI", N8: labelledValue(rows, /^USO (?:DEL? )?CFDI$/),
     A9: "Código postal", C9: labelledValue(rows, /^(?:CODIGO POSTAL|C P|CP|ZIP CODE)(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?$/),
-    E9: labelledValue(rows, /^COLONIA$/), I9: "Municipio", J9: labelledValue(rows, /^(?:MUNICIPIO(?: DELEGACION)?|ALCALDIA)$/),
+    D9: "Colonia", E9: labelledValue(rows, /^COLONIA$/), I9: "Municipio", J9: labelledValue(rows, /^(?:MUNICIPIO(?: DELEGACION)?|ALCALDIA)$/),
     M9: "Método de Pago", N9: candidate.paymentMethod,
     A10: "Localidad", C10: labelledValue(rows, /^(?:LOCALIDAD|CIUDAD)$/), I10: "Estado", J10: labelledValue(rows, /^ESTADO$/),
     M10: "Forma de Pago", N10: labelledValue(rows, /^(?:FORMA DE PAGO|FORMA PAGO|PAYMENT FORM)$/),
@@ -199,21 +215,14 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
     sheet.getCell(`P${row}`).value = item.unitPrice;
     sheet.getCell(`Q${row}`).value = item.amount;
   });
-  sheet.getColumn("G").width = 19;
-  sheet.getColumn("N").width = 13;
-  sheet.getColumn("O").width = 12;
-  sheet.getColumn("P").width = 18;
-  sheet.getColumn("Q").width = 15;
-  for (const column of ["P", "Q"]) sheet.getColumn(column).numFmt = "#,##0.00##";
-  for (const row of [1, 3, 6, 12, subtotalRow, totalRow]) {
-    sheet.getRow(row).font = { bold: true };
-  }
+  applyCanonicalIqFormat(sheet, subtotalRow, firstItem + candidate.items.length - 1);
   return { workbook, sheet, expectedTotal: roundCents(candidate.total) };
 }
 
 async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, maxBytes: number) {
   const expected = cellContents(sheet);
   const expectedMerges = [...sheet.model.merges].sort().join(",");
+  const expectedVisual = sheet.name === IQ_CANONICAL_SHEET && sheet.pageSetup.printArea ? iqVisualSignature(sheet) : null;
   const bytes = await workbook.xlsx.writeBuffer();
   if (bytes.byteLength > maxBytes) {
     throw new Error("La copia ligera de la OC excede el límite de 1 MB.");
@@ -224,6 +233,9 @@ async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, 
   if (verifiedWorkbook.worksheets.length !== 1 || !verified || verified.name !== sheet.name ||
     cellContents(verified) !== expected || [...verified.model.merges].sort().join(",") !== expectedMerges) {
     throw new Error("PAY0 no pudo verificar que la copia conserve los datos y las partidas de la OC.");
+  }
+  if (expectedVisual !== null && iqVisualSignature(verified) !== expectedVisual) {
+    throw new Error("La copia ligera no conservó la presentación del formato oficial IQ.");
   }
   const [parsed] = parseOrdenCompraSheets(attachment, [readSpreadsheetWorksheet(verified)]);
   if (!parsed || !(parsed.total > 0)) {
@@ -252,8 +264,10 @@ async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolea
         throw new Error("La hoja de la OC excede el límite de 50,000 filas o 256 columnas.");
       }
       const rows = readCells(source);
-      // A recognizable IQ title does not mean its data is still in the
-      // official columns. Moved tables must use the label-based reader.
+      // The IQ title alone is not enough to identify the exact layout:
+      // users can move columns, rows or totals. Only compact in place when
+      // the complete structural anchors match; otherwise read by labels and
+      // rebuild the canonical output.
       const header = rows.findIndex(row => normalizeOcLabel(row?.[7]) === "CONCEPTO" &&
         normalizeOcLabel(row?.[13]) === "CANTIDAD" && normalizeOcLabel(row?.[15]) === "PRECIO UNITARIO" &&
         normalizeOcLabel(row?.[16]) === "IMPORTE");
@@ -267,6 +281,11 @@ async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolea
         const copy = worksheets.length === 1 ? workbook : (await loadSpreadsheetWorkbook(file, { visibleOnly: true })).workbook;
         const sheet = copy.getWorksheet(source.name)!;
         compactIqSheet(copy, sheet, hiddenSheetNames);
+        let lastItem = 12;
+        for (let index = header + 1; index < subtotalIndex; index++) {
+          if (rows[index]?.[7]?.trim()) lastItem = index + 1;
+        }
+        applyCanonicalIqFormat(sheet, subtotalIndex + 1, lastItem);
         results.push({ sheetName: source.name, ...await writeLightCopy(file, copy, sheet, maxBytes) });
       } else {
         const rebuilt = await rebuildInIqLayout(rows, source.name);
