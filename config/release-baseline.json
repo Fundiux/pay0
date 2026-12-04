@@ -1048,6 +1048,10 @@
     {
       "commit": "e9329e3d",
       "capability": "Verificacion automatica diaria de pagada en IQ con otro deposito y correccion de folio IQ rechazado"
+    },
+    {
+      "commit": "73118600cbb0cc2be6d42cdb15e16f7261813c81",
+      "capability": "Hotfix OC: omite renglones vacios en cero y lee tablas desplazadas"
     }
   ],
   "requiredText": [

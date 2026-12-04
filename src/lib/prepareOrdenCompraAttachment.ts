@@ -132,7 +132,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const candidate = recognition.candidate;
   if (!candidate || recognition.issues.some((issue) => OC_BLOCKING_ISSUES.has(issue) || issue === "TABLE_HEADER_NOT_FOUND") ||
       candidate.total === null || candidate.subtotal === null || candidate.iva === null) {
-    throw new Error("PAY0 no pudo comprobar las partidas y el total de esta hoja de la OC.");
+    throw new Error("PAY0 no pudo comprobar las partidas y el total de esta hoja de la OC. Motivo: " + (recognition.issues.filter(issue => OC_BLOCKING_ISSUES.has(issue) || issue === "TABLE_HEADER_NOT_FOUND").join(", ") || "IMPORTES_INCOMPLETOS"));
   }
   if (recognition.issues.includes("IVA_DERIVED") && recognition.issues.includes("IVA_RATE_UNUSUAL")) {
     throw new Error("PAY0 no pudo identificar el IVA de la orden.");
@@ -252,7 +252,16 @@ async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolea
         throw new Error("La hoja de la OC excede el límite de 50,000 filas o 256 columnas.");
       }
       const rows = readCells(source);
-      if (isNewIqOrdenCompraLayout((address) => source.getCell(address).text)) {
+      // A recognizable IQ title does not mean its data is still in the
+      // official columns. Moved tables must use the label-based reader.
+      const header = rows.findIndex(row => normalizeOcLabel(row?.[7]) === "CONCEPTO" &&
+        normalizeOcLabel(row?.[13]) === "CANTIDAD" && normalizeOcLabel(row?.[15]) === "PRECIO UNITARIO" &&
+        normalizeOcLabel(row?.[16]) === "IMPORTE");
+      const subtotalIndex = rows.findIndex((row, index) => index > header && normalizeOcLabel(row?.[14]) === "SUBTOTAL");
+      const exactIqGrid = header === 11 && subtotalIndex > header &&
+        normalizeOcLabel(rows[subtotalIndex + 1]?.[14]) === "IVA" &&
+        normalizeOcLabel(rows[subtotalIndex + 2]?.[14]) === "TOTAL";
+      if (exactIqGrid && isNewIqOrdenCompraLayout((address) => source.getCell(address).text)) {
         verifyIqLineAmounts(rows);
         // A mixed workbook must keep the original worksheets available for the next order.
         const copy = worksheets.length === 1 ? workbook : (await loadSpreadsheetWorkbook(file, { visibleOnly: true })).workbook;
