@@ -1028,6 +1028,26 @@
     {
       "commit": "1f611a41",
       "capability": "El guard de descubrimiento espera 461 endpoints con classifySolicitudOcForUpload"
+    },
+    {
+      "commit": "3b40f697",
+      "capability": "Clientes con mas de 100 solicitudes aplican por monto exacto dentro del periodo del pago"
+    },
+    {
+      "commit": "bd378a9b",
+      "capability": "Una persona es un solo beneficiario por cliente: la cuenta interna se une a la tarjeta del mismo nombre"
+    },
+    {
+      "commit": "90df23df",
+      "capability": "Beneficiario apagado se reactiva al unirse una cuenta nueva y ejecutor unico de unificacion"
+    },
+    {
+      "commit": "bc04b21a",
+      "capability": "Estado pagada en IQ con otro deposito: el complemento sigue el deposito real de IQ"
+    },
+    {
+      "commit": "e9329e3d",
+      "capability": "Verificacion automatica diaria de pagada en IQ con otro deposito y correccion de folio IQ rechazado"
     }
   ],
   "requiredText": [
