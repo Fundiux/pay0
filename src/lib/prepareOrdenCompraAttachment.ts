@@ -133,7 +133,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const candidate = recognition.candidate;
   if (!candidate || recognition.issues.some((issue) => OC_BLOCKING_ISSUES.has(issue) || issue === "TABLE_HEADER_NOT_FOUND") ||
       candidate.total === null || candidate.subtotal === null || candidate.iva === null) {
-    throw new Error("PAY0 no pudo comprobar las partidas y el total de esta hoja de la OC.");
+    throw new Error("PAY0 no pudo comprobar las partidas y el total de esta hoja de la OC. Motivo: " + (recognition.issues.filter(issue => OC_BLOCKING_ISSUES.has(issue) || issue === "TABLE_HEADER_NOT_FOUND").join(", ") || "IMPORTES_INCOMPLETOS"));
   }
   if (recognition.issues.includes("IVA_DERIVED") && recognition.issues.includes("IVA_RATE_UNUSUAL")) {
     throw new Error("PAY0 no pudo identificar el IVA de la orden.");
@@ -160,7 +160,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
 
   const cells = {
     A1: "ORDEN DE COMPRA", A3: "P R O V E E D O R :", A4: "Razón Social",
-    C4: labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/),
+    C4: labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/) || labelledValue(rows, /^P R O V E E D O R$/),
     P4: "Fecha", Q4: candidate.date,
     A6: "C L I E N T E :", A7: "Razón Social",
     C7: labelledValue(rows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(rows, /^RAZON SOCIAL$/) || candidate.clientName,
@@ -250,15 +250,23 @@ async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolea
         throw new Error("La hoja de la OC excede el límite de 50,000 filas o 256 columnas.");
       }
       const rows = readCells(source);
-      if (isNewIqOrdenCompraLayout((address) => source.getCell(address).text)) {
+      // The IQ title alone is not enough to identify the exact layout:
+      // users can move columns, rows or totals. Only compact in place when
+      // the complete structural anchors match; otherwise read by labels and
+      // rebuild the canonical output.
+      const header = rows.findIndex(row => normalizeOcLabel(row?.[7]) === "CONCEPTO" &&
+        normalizeOcLabel(row?.[13]) === "CANTIDAD" && normalizeOcLabel(row?.[15]) === "PRECIO UNITARIO" &&
+        normalizeOcLabel(row?.[16]) === "IMPORTE");
+      const subtotalIndex = rows.findIndex((row, index) => index > header && normalizeOcLabel(row?.[14]) === "SUBTOTAL");
+      const exactIqGrid = header === 11 && subtotalIndex > header &&
+        normalizeOcLabel(rows[subtotalIndex + 1]?.[14]) === "IVA" &&
+        normalizeOcLabel(rows[subtotalIndex + 2]?.[14]) === "TOTAL";
+      if (exactIqGrid && isNewIqOrdenCompraLayout((address) => source.getCell(address).text)) {
         verifyIqLineAmounts(rows);
         // A mixed workbook must keep the original worksheets available for the next order.
         const copy = worksheets.length === 1 ? workbook : (await loadSpreadsheetWorkbook(file, { visibleOnly: true })).workbook;
         const sheet = copy.getWorksheet(source.name)!;
         compactIqSheet(copy, sheet, hiddenSheetNames);
-        const header = iqLineHeader(rows);
-        const subtotalIndex = rows.findIndex((row, index) => index > header && normalizeOcLabel(row?.[14]) === "SUBTOTAL");
-        if (header !== 11 || subtotalIndex < 0) throw new Error("La distribución de la OC no coincide con el formato IQ 2026.");
         let lastItem = 12;
         for (let index = header + 1; index < subtotalIndex; index++) {
           if (rows[index]?.[7]?.trim()) lastItem = index + 1;
