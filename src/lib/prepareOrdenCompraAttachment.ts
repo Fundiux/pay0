@@ -115,7 +115,8 @@ function labelledValue(rows: string[][], labels: RegExp) {
       const [label, inline] = cell.split(/:(.*)/s);
       if (labels.test(normalizeOcLabel(label))) {
         const value = inline?.trim() || row.slice(index + 1).find((entry) => entry?.trim())?.trim();
-        if (value) return value;
+        // A missing value must not consume the adjacent field's label.
+        if (value && !/^(?:NUMERO (?:INTERIOR|EXTERIOR)|NUM (?:INT|EXT)|CIUDAD|LOCALIDAD|MUNICIPIO(?: DELEGACION)?|ESTADO|COLONIA|C P|CP|CODIGO POSTAL|REGIMEN FISCAL|USO (?:DEL? )?CFDI|METODO DE PAGO|FORMA DE PAGO|RFC|R F C|RAZON SOCIAL|FECHA|SUBTOTAL|TASA|IVA|TOTAL|MONEDA)$/.test(normalizeOcLabel(value))) return value;
       }
     }
   }
@@ -147,8 +148,19 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const subtotalRow = iqSubtotalRow(candidate.items.length);
   const ivaRow = subtotalRow + 1;
   const totalRow = subtotalRow + 2;
-  const providerRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
-  const explicitClientRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:CLIENTE|RECEPTOR|COMPRADOR)$|^CUSTOMER (?:RFC|TAX ID)$/);
+  // Shifted IQ sheets still have recognizable provider/client section markers.
+  // Limit metadata searches to the appropriate section when both are present.
+  const marker = (row: string[] | undefined, name: string) => {
+    const populated = (row || []).filter(value => value?.trim());
+    return populated.length === 1 && normalizeOcLabel(populated[0]).replace(/\s/g, "") === name;
+  };
+  const supplierMarker = rows.findIndex(row => marker(row, "PROVEEDOR"));
+  const customerMarker = rows.findIndex((row, index) => index > supplierMarker && marker(row, "CLIENTE"));
+  const sectioned = supplierMarker >= 0 && customerMarker > supplierMarker;
+  const supplierRows = sectioned ? rows.slice(supplierMarker + 1, customerMarker) : rows;
+  const customerRows = sectioned ? rows.slice(customerMarker + 1) : rows;
+  const providerRfc = (sectioned ? labelledValue(supplierRows, /^(?:RFC|R F C)$/) : "") || labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
+  const explicitClientRfc = (sectioned ? labelledValue(customerRows, /^(?:RFC|R F C)$/) : "") || labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:CLIENTE|RECEPTOR|COMPRADOR)$|^CUSTOMER (?:RFC|TAX ID)$/);
   const clientRfc = explicitClientRfc || (candidate.rfcs.length === 1 && candidate.clientRfc !== providerRfc ? candidate.clientRfc : "");
 
   for (const range of [
@@ -160,10 +172,10 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
 
   const cells = {
     A1: "ORDEN DE COMPRA", A3: "P R O V E E D O R :", A4: "Razón Social",
-    C4: labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/) || labelledValue(rows, /^P R O V E E D O R$/),
+    C4: (sectioned ? labelledValue(supplierRows, /^RAZON SOCIAL$/) : "") || labelledValue(rows, /^(?:(?:NOMBRE|RAZON SOCIAL|EMPRESA) (?:DEL )?)?(?:PROVEEDOR|EMISOR)$|^(?:SUPPLIER|VENDOR|SELLER)(?: NAME)?$/) || labelledValue(rows, /^P R O V E E D O R$/),
     P4: "Fecha", Q4: candidate.date,
     A6: "C L I E N T E :", A7: "Razón Social",
-    C7: labelledValue(rows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(rows, /^RAZON SOCIAL$/) || candidate.clientName,
+    C7: labelledValue(customerRows, /^(?:RAZON SOCIAL (?:DEL )?CLIENTE|CLIENTE|NOMBRE (?:DEL )?CLIENTE|BILL TO|CUSTOMER|COMPRADOR)$/) || labelledValue(customerRows, /^RAZON SOCIAL$/) || candidate.clientName,
     J7: "R.F.C.", K7: clientRfc,
     M7: "Régimen Fiscal", N7: labelledValue(rows, /^(?:REGIMEN FISCAL(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?|TAX REGIME)$/),
     A8: "Calle", C8: labelledValue(rows, /^(?:CALLE|DOMICILIO|DIRECCION) (?:DEL )?(?:CLIENTE|RECEPTOR)$|^(?:CALLE|BILLING ADDRESS)$/),
