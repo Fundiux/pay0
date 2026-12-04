@@ -1,4 +1,5 @@
 import type { DataValidation, Workbook, Worksheet } from "exceljs";
+import { applyCanonicalIqFormat, iqSubtotalRow } from "./iqCanonicalOcFormat";
 import { isNewIqOrdenCompraLayout, parseOrdenCompraFile, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
 import { normalizeOrdenCompraSheetKey } from "./ordenCompraTotalResolver";
 import { loadSpreadsheetWorkbook, readSpreadsheetWorksheet } from "./spreadsheetReader";
@@ -10,7 +11,7 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 function cellContents(sheet: Worksheet) {
   const cells: unknown[][] = [];
   sheet.eachRow((row) => row.eachCell((cell) => {
-    cells.push([cell.address, cell.value, cell.numFmt, cell.note]);
+    cells.push([cell.address, cell.value, cell.numFmt || "General", cell.note]);
   }));
   return JSON.stringify(cells);
 }
@@ -143,7 +144,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet(sheetName);
   const firstItem = 13;
-  const subtotalRow = Math.max(26, firstItem + candidate.items.length + 1);
+  const subtotalRow = iqSubtotalRow(candidate.items.length);
   const ivaRow = subtotalRow + 1;
   const totalRow = subtotalRow + 2;
   const providerRfc = labelledValue(rows, /^(?:R F C|RFC) (?:DEL )?(?:PROVEEDOR|EMISOR)$|^SUPPLIER (?:RFC|TAX ID)$/);
@@ -167,9 +168,10 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
     M7: "Régimen Fiscal", N7: labelledValue(rows, /^(?:REGIMEN FISCAL(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?|TAX REGIME)$/),
     A8: "Calle", C8: labelledValue(rows, /^(?:CALLE|DOMICILIO|DIRECCION) (?:DEL )?(?:CLIENTE|RECEPTOR)$|^(?:CALLE|BILLING ADDRESS)$/),
     I8: "Núm. Ext.", J8: labelledValue(rows, /^(?:NUMERO|NUM|NO) (?:EXTERIOR|EXT)$/),
+    K8: "Núm. int.", L8: labelledValue(rows, /^(?:NUMERO|NUM|NO) (?:INTERIOR|INT)$/),
     M8: "Uso del CFDI", N8: labelledValue(rows, /^USO (?:DEL? )?CFDI$/),
     A9: "Código postal", C9: labelledValue(rows, /^(?:CODIGO POSTAL|C P|CP|ZIP CODE)(?: (?:DEL )?(?:CLIENTE|RECEPTOR))?$/),
-    E9: labelledValue(rows, /^COLONIA$/), I9: "Municipio", J9: labelledValue(rows, /^(?:MUNICIPIO(?: DELEGACION)?|ALCALDIA)$/),
+    D9: "Colonia", E9: labelledValue(rows, /^COLONIA$/), I9: "Municipio", J9: labelledValue(rows, /^(?:MUNICIPIO(?: DELEGACION)?|ALCALDIA)$/),
     M9: "Método de Pago", N9: candidate.paymentMethod,
     A10: "Localidad", C10: labelledValue(rows, /^(?:LOCALIDAD|CIUDAD)$/), I10: "Estado", J10: labelledValue(rows, /^ESTADO$/),
     M10: "Forma de Pago", N10: labelledValue(rows, /^(?:FORMA DE PAGO|FORMA PAGO|PAYMENT FORM)$/),
@@ -199,15 +201,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
     sheet.getCell(`P${row}`).value = item.unitPrice;
     sheet.getCell(`Q${row}`).value = item.amount;
   });
-  sheet.getColumn("G").width = 19;
-  sheet.getColumn("N").width = 13;
-  sheet.getColumn("O").width = 12;
-  sheet.getColumn("P").width = 18;
-  sheet.getColumn("Q").width = 15;
-  for (const column of ["P", "Q"]) sheet.getColumn(column).numFmt = "#,##0.00##";
-  for (const row of [1, 3, 6, 12, subtotalRow, totalRow]) {
-    sheet.getRow(row).font = { bold: true };
-  }
+  applyCanonicalIqFormat(sheet, subtotalRow, firstItem + candidate.items.length - 1);
   return { workbook, sheet, expectedTotal: roundCents(candidate.total) };
 }
 
@@ -258,6 +252,14 @@ async function prepareSheets(file: File, maxBytes: number, allowMultiple: boolea
         const copy = worksheets.length === 1 ? workbook : (await loadSpreadsheetWorkbook(file, { visibleOnly: true })).workbook;
         const sheet = copy.getWorksheet(source.name)!;
         compactIqSheet(copy, sheet, hiddenSheetNames);
+        const header = iqLineHeader(rows);
+        const subtotalIndex = rows.findIndex((row, index) => index > header && normalizeOcLabel(row?.[14]) === "SUBTOTAL");
+        if (header !== 11 || subtotalIndex < 0) throw new Error("La distribución de la OC no coincide con el formato IQ 2026.");
+        let lastItem = 12;
+        for (let index = header + 1; index < subtotalIndex; index++) {
+          if (rows[index]?.[7]?.trim()) lastItem = index + 1;
+        }
+        applyCanonicalIqFormat(sheet, subtotalIndex + 1, lastItem);
         results.push({ sheetName: source.name, ...await writeLightCopy(file, copy, sheet, maxBytes) });
       } else {
         const rebuilt = await rebuildInIqLayout(rows, source.name);
