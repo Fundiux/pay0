@@ -1,5 +1,5 @@
 import type { DataValidation, Workbook, Worksheet } from "exceljs";
-import { applyCanonicalIqFormat, iqSubtotalRow } from "./iqCanonicalOcFormat";
+import { applyCanonicalIqFormat, iqSubtotalRow, iqVisualSignature, IQ_CANONICAL_SHEET } from "./iqCanonicalOcFormat";
 import { isNewIqOrdenCompraLayout, parseOrdenCompraFile, parseOrdenCompraSheets, type ParsedOrdenCompra } from "./ordenCompraParser";
 import { normalizeOrdenCompraSheetKey } from "./ordenCompraTotalResolver";
 import { loadSpreadsheetWorkbook, readSpreadsheetWorksheet } from "./spreadsheetReader";
@@ -208,6 +208,7 @@ async function rebuildInIqLayout(rows: string[][], sheetName: string) {
 async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, maxBytes: number) {
   const expected = cellContents(sheet);
   const expectedMerges = [...sheet.model.merges].sort().join(",");
+  const expectedVisual = sheet.name === IQ_CANONICAL_SHEET && sheet.pageSetup.printArea ? iqVisualSignature(sheet) : null;
   const bytes = await workbook.xlsx.writeBuffer();
   if (bytes.byteLength > maxBytes) {
     throw new Error("La copia ligera de la OC excede el límite de 1 MB.");
@@ -218,6 +219,9 @@ async function writeLightCopy(file: File, workbook: Workbook, sheet: Worksheet, 
   if (verifiedWorkbook.worksheets.length !== 1 || !verified || verified.name !== sheet.name ||
     cellContents(verified) !== expected || [...verified.model.merges].sort().join(",") !== expectedMerges) {
     throw new Error("PAY0 no pudo verificar que la copia conserve los datos y las partidas de la OC.");
+  }
+  if (expectedVisual !== null && iqVisualSignature(verified) !== expectedVisual) {
+    throw new Error("La copia ligera no conservó la presentación del formato oficial IQ.");
   }
   const [parsed] = parseOrdenCompraSheets(attachment, [readSpreadsheetWorksheet(verified)]);
   if (!parsed || !(parsed.total > 0)) {
