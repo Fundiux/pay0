@@ -102,7 +102,7 @@ function addMerge(sheet: Worksheet, range: string, existing: Set<string>) {
 }
 function putLabel(sheet: Worksheet, address: string, value: string) {
   const cell=sheet.getCell(address);
-  if (cell.value != null && normalized(cell.text)!==normalized(value)) {
+  if (cell.value != null && cell.text.trim() && normalized(cell.text)!==normalized(value)) {
     throw new Error("El encabezado de la OC no coincide con el formato oficial: "+address);
   }
   cell.value=value;
@@ -116,7 +116,19 @@ function lineMerges(row:number) {
 }
 function shiftFooter(sheet: Worksheet, from: number, to: number) {
   if (from===to) return;
-  const saved: {offset:number,column:number,value:CellValue}[]=[];
+  const saved: {offset:number,column:number,value:CellValue,note:ReturnType<Worksheet["getCell"]>["note"]}[]=[];
+  // Do not relocate a footer if a formula elsewhere still depends on its old address.
+  sheet.eachRow((row,number)=>{
+    if(number>=from && number<=from+2)return;
+    row.eachCell(cell=>{
+      if(cell.master!==cell || !cell.formula)return;
+      const references=cell.formula.matchAll(/\$?[A-Z]{1,3}\$?(\d+)/gi);
+      for(const reference of references){
+        const r=Number(reference[1]);
+        if(r>=from && r<=from+2)throw new Error("La fórmula "+cell.address+" depende de los totales que necesitan desplazarse.");
+      }
+    });
+  });
   for (let r=from;r<=from+2;r++) for (let c=1;c<=17;c++) {
     const cell=sheet.getCell(r,c);
     if (cell.master!==cell || cell.value==null) continue;
@@ -124,7 +136,7 @@ function shiftFooter(sheet: Worksheet, from: number, to: number) {
     // Keep the original cached values; exact arithmetic formulas are restored below.
     const value=cell.formula ? cell.result : cell.value;
     if (value==null) throw new Error("Falta el resultado de "+cell.address);
-    saved.push({offset:r-from,column:c,value:value as CellValue});
+    saved.push({offset:r-from,column:c,value:value as CellValue,note:cell.note});
   }
   for (let r=from+3;r<=to+2;r++) for(let c=1;c<=17;c++) {
     if(sheet.getCell(r,c).value!=null) throw new Error("La OC contiene datos después del bloque de totales.");
@@ -135,8 +147,16 @@ function shiftFooter(sheet: Worksheet, from: number, to: number) {
     if(top<from || bottom>from+2) throw new Error("Combinación incompatible con el bloque de totales: "+range);
     sheet.unMergeCells(range);
   }
-  for(let r=from;r<=from+2;r++) for(let c=1;c<=17;c++) sheet.getCell(r,c).value=null;
-  for(const {offset,column,value} of saved) sheet.getCell(to+offset,column).value=value;
+  for(let r=from;r<=from+2;r++) for(let c=1;c<=17;c++) {
+    const cell=sheet.getCell(r,c);
+    cell.value=null;
+    if(cell.note)cell.note=undefined as unknown as typeof cell.note;
+  }
+  for(const {offset,column,value,note} of saved) {
+    const cell=sheet.getCell(to+offset,column);
+    cell.value=value;
+    if(note)cell.note=note;
+  }
 }
 const cents = (n:number) => Math.round(Number((n*100).toPrecision(12)))/100;
 const numeric = (v:unknown):number|null => typeof v==="number" && Number.isFinite(v) ? v : null;
@@ -236,4 +256,26 @@ export function applyCanonicalIqFormat(sheet:Worksheet,sourceSubtotal:number,las
   restoreArithmetic(sheet,subtotal);
   sheet.name=IQ_CANONICAL_SHEET;
   return subtotal;
+}
+
+/** Compare the presentation before and after XLSX serialization. Defaults are
+ * normalized because ExcelJS may omit explicit General/false/empty styles. */
+export function iqVisualSignature(sheet: Worksheet) {
+  const cells: unknown[]=[];
+  for(let r=1;r<=sheet.rowCount;r++) {
+    cells.push([r,sheet.getRow(r).height || 15]);
+    for(let col=1;col<=17;col++) {
+      const cell=sheet.getCell(r,col),font=cell.font||{},alignment=cell.alignment||{},border=cell.border||{},fill=cell.fill;
+      const color=(value: {argb?:string;theme?:number;indexed?:number;tint?:number}|undefined)=>
+        value?.argb?.toUpperCase() || (value?.theme!==undefined ? [value.theme,value.tint||0] : value?.indexed!==undefined ? [value.indexed] : "");
+      cells.push([font.name||"",font.size||0,!!font.bold,color(font.color),
+        fill?.type==="pattern" && fill.pattern!=="none" ? [fill.pattern,color(fill.fgColor)] : [],
+        ...(["left","right","top","bottom"] as const).map(side=>border[side]?.style ? [border[side]?.style,color(border[side]?.color)] : []),
+        alignment.horizontal||"general",alignment.vertical||"bottom",!!alignment.wrapText,!!alignment.shrinkToFit,alignment.indent||0,
+        cell.numFmt||"General"]);
+    }
+  }
+  return JSON.stringify([sheet.name,Array.from({length:17},(_,i)=>sheet.getColumn(i+1).width),
+    sheet.pageSetup.orientation,sheet.pageSetup.scale,!!sheet.pageSetup.horizontalCentered,
+    sheet.pageSetup.printArea?.replace(/\$/g,""),sheet.views[0]?.showGridLines!==false,cells]);
 }
