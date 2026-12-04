@@ -42,6 +42,12 @@ function check(rows) {
 }
 async function main() {
   for(const [r,c] of [[0,0],[3,0],[0,4],[7,3]]) check(fixture(r,c));
+  const splitCurrency = fixture();
+  splitCurrency[21][9] = splitCurrency[21][8]; delete splitCurrency[21][8];
+  splitCurrency[22][9] = splitCurrency[22][8];
+  splitCurrency[22][8] = splitCurrency[22][7];
+  splitCurrency[22][7] = "$";
+  check(splitCurrency);
   const bad=recognizeOcFromRows(fixture(0,0,true),"XLSX",{}, {preserveGridValues:true});
   assert.ok(bad.issues.some(x=>OC_BLOCKING_ISSUES.has(x)),"no ocultar importes reales incompletos");
   for(const [r,c] of [[0,0],[3,4]]) {
