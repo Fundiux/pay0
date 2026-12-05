@@ -1048,6 +1048,10 @@
     {
       "commit": "e9329e3d",
       "capability": "Verificacion automatica diaria de pagada en IQ con otro deposito y correccion de folio IQ rechazado"
+    },
+    {
+      "commit": "5baac9a8",
+      "capability": "Borradores Facturama esperando datos del receptor se reconstruyen al cambiar los datos fiscales del cliente"
     }
   ],
   "requiredText": [
