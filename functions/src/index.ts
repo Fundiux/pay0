@@ -249,6 +249,7 @@ export {
 } from "./modules/canonicalCenter/service";
 export { getFacturamaSandboxStatus, getFacturamaProductionStatus, saveFacturamaDraft, listFacturamaInvoices, importCompanyInvoiceCatalog, initGlobalSatCatalogUpload, finalizeGlobalSatCatalogImport } from "./modules/facturama/callables";
 export { revalidateFacturamaFiscalDrafts } from "./modules/facturama/revalidationCallables";
+export { revalidateReceiverDataDrafts } from "./modules/facturama/receiverDataRevalidationTrigger";
 export { getRepCancellationImpact, confirmRepCancellation } from "./modules/facturama/repCancellationCallables";
 export { saveFacturamaIssuerConfig, issueFacturamaSandboxInvoice, issueFacturamaProductionInvoice, reconcileFacturamaIssuedMetadata, cancelFacturamaProductionInvoice, advanceFacturamaCancellations, refreshFacturamaProductionCancellationStatus, checkFacturamaCancellations, getFacturamaProductionCsdStatus, registerFacturamaProductionCsd } from "./modules/facturama/sandboxCallables";
 export { getInvoicePaymentControl } from "./modules/facturama/invoicePaymentControl";

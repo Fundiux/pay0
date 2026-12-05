@@ -368,6 +368,7 @@ export const LAZY_MODULES: Record<string, { module: string; export: string }> = 
   retryIqBeneficiaryLinks: { module: "./modules/beneficiaries/iqCreateControlCallables", export: "retryIqBeneficiaryLinks" },
   retryWhatsAppJobErrors: { module: "./modules/documentDelivery/whatsappReleaseCallables", export: "retryWhatsAppJobErrors" },
   revalidateFacturamaFiscalDrafts: { module: "./modules/facturama/revalidationCallables", export: "revalidateFacturamaFiscalDrafts" },
+  revalidateReceiverDataDrafts: { module: "./modules/facturama/receiverDataRevalidationTrigger", export: "revalidateReceiverDataDrafts" },
   revealPersonalCommissionAccountNumber: { module: "./modules/commissionDistributions/personalAccountCallables", export: "revealPersonalCommissionAccountNumber" },
   reverseControlCenterExpense: { module: "./modules/expenses/callables", export: "reverseControlCenterExpense" },
   reviewAgent007LearningRule: { module: "./modules/agent007/callables", export: "reviewAgent007LearningRule" },
