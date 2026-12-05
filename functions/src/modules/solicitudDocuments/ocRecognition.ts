@@ -270,7 +270,13 @@ function itemsFromGrid(rows: string[][], header: Header, preserveGridValues = fa
     const get = (role: Role) => columns[role] === undefined ? "" : cellText(row[columns[role]!]);
     const description = preserveGridValues ? String(row[columns.description!] ?? "").trim() : get("description").slice(0, 1000);
     const amountRaw = get("amount");
-    const unitPriceRaw = get("unitPrice");
+    const priceCell = get("unitPrice");
+    // Older Excel OCs put the currency symbol under "Precio Unitario"
+    // and the numeric price in the next cell, before the amount column.
+    const adjacentPrice = columns.unitPrice !== undefined && columns.amount !== undefined &&
+      columns.unitPrice + 1 < columns.amount ? cellText(row[columns.unitPrice + 1]) : "";
+    const unitPriceRaw = /^[\$€£]$/.test(priceCell) && parseLocaleAmount(adjacentPrice) !== null
+      ? adjacentPrice : priceCell;
     // A standalone tax-rate row belongs to the totals; a merged note may sit beside it.
     const quantityRaw = get("quantity");
     if ((!quantityRaw || OC_NOTE_LABEL.test(normalizeOcLabel(quantityRaw))) &&
@@ -278,13 +284,22 @@ function itemsFromGrid(rows: string[][], header: Header, preserveGridValues = fa
     if (OC_NOTE_LABEL.test(normalizeOcLabel(quantityRaw)) && !unitPriceRaw && !amountRaw) continue;
     const amount = parseLocaleAmount(amountRaw);
     const unitPrice = parseLocaleAmount(unitPriceRaw);
+    const code = get("code");
+    const unitRaw = get("unit");
+    const identifier = cellText(row[identifierColumn]);
+    // Preformatted Excel rows often contain cached zero formulas even when
+    // there is no actual item. Only ignore rows with no identity/description
+    // and no nonzero quantity or prices. Invalid text or a real amount must
+    // still reach validation.
+    const emptyOrZero = (raw: string, value: number | null) => !raw || value === 0;
+    if (!description && !code && !unitRaw && !identifier &&
+        emptyOrZero(quantityRaw, parseLocaleAmount(quantityRaw)) &&
+        emptyOrZero(unitPriceRaw, unitPrice) && emptyOrZero(amountRaw, amount)) continue;
     const quantity = quantityRaw ? parseLocaleAmount(quantityRaw) : (amount !== null || unitPrice !== null ? 1 : null);
     // A row is a line only when it carries a description and some pricing.
     if (!description && amount === null && unitPrice === null) continue;
-    if (!description && !(quantity && quantity > 0)) continue;
+    if (!description && !(quantity && quantity > 0) && !code && !unitRaw && !identifier && !amountRaw && !unitPriceRaw && !quantityRaw) continue;
     if (description && amount === null && unitPrice === null && !(quantity && quantity > 0)) continue;
-    const code = get("code");
-    const unitRaw = get("unit");
     const item = { quantity: quantity ?? 0, description, unitPrice, amount };
     if (preserveGridValues) {
       if ((amountRaw && amount === null) || (unitPriceRaw && unitPrice === null) ||

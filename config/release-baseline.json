@@ -1052,6 +1052,14 @@
     {
       "commit": "5baac9a8",
       "capability": "Borradores Facturama esperando datos del receptor se reconstruyen al cambiar los datos fiscales del cliente"
+    },
+    {
+      "commit": "73118600cbb0cc2be6d42cdb15e16f7261813c81",
+      "capability": "Hotfix OC: omite renglones vacios en cero y lee tablas desplazadas"
+    },
+    {
+      "commit": "1c778207",
+      "capability": "OC Light V2: formato oficial IQ 2026, partidas dinamicas y secciones desplazadas"
     }
   ],
   "requiredText": [
